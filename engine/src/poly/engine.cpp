@@ -10588,6 +10588,7 @@ void Engine::shrink_cache(size_t bytes) {
     fill_now();
     if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert cache");
     sync_st("the expert cache");
+    for (Ahead& g : ahead_) g.il = -1;
     drop_ring_next();
     struct Held {
         float recent;
@@ -12394,6 +12395,7 @@ void Engine::slab_shrink_to(size_t target_bytes) {
     // Always retire in-flight GPU work before mutating or freeing any expert slabs.
     if (up_) ck(cudaStreamSynchronize(cs(up_)), "slab shrink");
     sync_st("slab shrink");
+    for (Ahead& g : ahead_) g.il = -1;
     auto in_shared = [&](const uint8_t* p) -> bool {
         const uintptr_t pa = (uintptr_t) p;
         for (const ExpSlab& s : shared_exp_slabs_) {
@@ -12559,8 +12561,10 @@ int Engine::slab_grow_to(size_t target_bytes) {
     if (freeze_experts_) return 0;
     const bool was_all_cached = all_cached();
     settle_swaps();
+    if (up_) ck(cudaStreamSynchronize(cs(up_)), "slab grow");
     sync_st("slab grow");
     if (swap_st_) ck(cudaStreamSynchronize(cs(swap_st_)), "slab grow");
+    for (Ahead& g : ahead_) g.il = -1;
 
     struct Cand {
         int il, e;
@@ -14899,6 +14903,8 @@ void Engine::resize_card_cache(int mib) {
 #endif
     sync_st("resize");
     finish_async_loan_return(true);
+    if (up_) ck(cudaStreamSynchronize(cs(up_)), "resize");
+    for (Ahead& g : ahead_) g.il = -1;
     // Drain in-flight swaps via settle_swaps() so pool_pin_[s.from], s.mirror, and s.spare are released cleanly
     // instead of leaking pins/spares or leaving stale metadata on Swap slots reused by later grow_cache() refills.
     settle_swaps();
@@ -16703,8 +16709,10 @@ int Engine::grow_cache(size_t bytes, bool later) {
     const bool was_all_cached = all_cached();
     later = later && n_swap_ > 0;
     settle_swaps();
+    if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert cache");
     sync_st("the expert cache");
     if (swap_st_) ck(cudaStreamSynchronize(cs(swap_st_)), "the expert cache");
+    for (Ahead& g : ahead_) g.il = -1;
     const bool use_async_loan =
 #if defined(STRATA_GPU_METAL)
         false;
@@ -25734,8 +25742,8 @@ void Engine::moe_router(const Layer& L, int n) {
     size_t part = 0;
     for (size_t q = 0; q < 8; ++q)
         if (ev_ == ev_row_[q]) part = q;
-    const bool ahead =
-        prefetch_k_ > 0 && !whole_rec_ && !bell_ && !block_pass_ && !shared_ahead_ && n <= 16 && j < n_layer_;
+    const bool ahead = prefetch_k_ > 0 && !whole_rec_ && !bell_ && !block_pass_ && !shared_ahead_ &&
+                       router_rows_to_host(n) && n <= 16 && j < n_layer_;
 #if !defined(STRATA_GPU_METAL)
     // vram_ahead(): both routers in one launch where the router reads xn_, and the guesses' scores go to the host in
     // the router's copy, a kernel's as the router's own: a copy engine's copy on st_ waits for the launches around it
@@ -25830,8 +25838,6 @@ void Engine::vram_ahead(int j, int n, size_t part) {
     n = std::min(n, 16);
     const int me = ahead_turn_;
     Ahead& g = ahead_[me];
-    g.il = -1;
-    g.n = 0;
     int32_t top[16][k];
     int m[16];
     for (int r = 0; r < n; ++r) {   // the k best in one pass, as pool_ahead()
@@ -25849,19 +25855,25 @@ void Engine::vram_ahead(int j, int n, size_t part) {
     }
     const auto sent = [&](int32_t e) {
         for (int h = 0; h < kAheadGroups; ++h) {
+            if (h == me) continue;
             const Ahead& o = ahead_[h];
             if (o.il == j && std::find(o.e, o.e + o.n, e) != o.e + o.n) return true;
         }
         return false;
     };
-    for (int q = 0; q < k && g.n < ahead_slots_; ++q)
-        for (int r = 0; r < n && g.n < ahead_slots_; ++r) {
+    int32_t picks[Ahead::kSlots];
+    int np = 0;
+    for (int q = 0; q < k && np < ahead_slots_; ++q)
+        for (int r = 0; r < n && np < ahead_slots_; ++r) {
             if (q >= m[r]) continue;
             const int32_t e = top[r][q];
-            if (L.slot[(size_t) e] || !mirror(j, e) || std::find(g.e, g.e + g.n, e) != g.e + g.n || sent(e)) continue;
-            g.e[g.n++] = e;
+            if (L.slot[(size_t) e] || !mirror(j, e) || std::find(picks, picks + np, e) != picks + np || sent(e)) continue;
+            picks[np++] = e;
         }
-    if (g.n == 0) return;
+    if (np == 0) return;   // keep g.il intact so stage() still waits on g.read if st_ is reading it
+    g.il = -1;
+    g.n = np;
+    std::copy(picks, picks + np, g.e);
     ahead_turn_ = (ahead_turn_ + 1) % kAheadGroups;
     staged_il_ = -1;   // the staging buffer holds other experts now
     ring_il_ = -1;
@@ -26915,7 +26927,8 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
     int ahead_j = -1;   // vram_ahead()'s layer: launch() sends its guesses
     size_t ahead_part = 0;
     const bool aheads = ahead_slots_ > 0 && !freeze_experts_ && !shared_ahead_;   // a frozen answer's experts go where its first's did; a read's small calls keep stage_ intact
-    if (prefetch_k_ > 0 && !block_pass_ && !shared_ahead_ && n <= 16) {   // as moe_router() asked for it
+    if (prefetch_k_ > 0 && !whole_rec_ && !bell_ && !block_pass_ && !shared_ahead_ && router_rows_to_host(n) &&
+        n <= 16) {   // as moe_router() asked for it
         size_t part = 0;
         for (size_t q = 0; q < 8; ++q)
             if (ev_ == ev_row_[q]) part = q;
@@ -27416,7 +27429,8 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
     int ahead_j = -1;
     size_t ahead_part = 0;
     const bool aheads = ahead_slots_ > 0 && !freeze_experts_ && !shared_ahead_;
-    if (prefetch_k_ > 0 && !block_pass_ && !shared_ahead_ && n <= 16) {
+    if (prefetch_k_ > 0 && !whole_rec_ && !bell_ && !block_pass_ && !shared_ahead_ && router_rows_to_host(n) &&
+        n <= 16) {
         size_t part = 0;
         for (size_t q = 0; q < 8; ++q)
             if (ev_ == ev_row_[q]) part = q;
