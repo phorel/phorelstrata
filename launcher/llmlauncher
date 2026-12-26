@@ -2517,6 +2517,17 @@ so writing one should not require starting a server. Ctrl+R does not clear it.""
 # Ryzen 5 3600, 32 GB): the defaults such a file starts with, and why, for the
 # info pane.
 FLASH_NEXT = {"ENGINE": "strata", "CTX": "8192", "THREADS": "12", "STRATA_CHUNK": "512", "STRATA_VRAM_MARGIN": "384"}
+# What the info pane adds to a row for NemoChonk.
+NEMO_NOTES = {
+    "PS_TAIL_SKIP": "WARNING: the effect on NemoChonk's quality is not measured. It uses 10 experts for every token and "
+                    "this leaves some of them out, so its answers can get worse. Start at 8 and compare on your own "
+                    "benchmark; lower is faster and riskier. 10 or more does nothing. Generation on an RTX 2060 SUPER "
+                    "(2026-12-26): about 38 tok/s blank, 41.5 at 8, 44 at 6.",
+    "PS_PROMPT_BATCH": "NemoChonk: 4096 read a 7,000-token prompt at 442 tok/s where 1024 read it at 268-312 (RTX 2060 "
+                       "SUPER, 2026-12-26). 4096 is the most the engine takes.",
+}
+# Rows its code does not read, and what is sent in their place. With KV resident set the engine refuses to start.
+NEMO_UNUSED = {"PS_KV_RESIDENT": "", "PS_SKIP_WEIGHT": "", "PS_TAIL_RENORM": "off", "PS_CACHE_BIAS": "", "PS_DEFER_RANK": ""}
 FLASH_NEXT_NOTES = {
     "ENGINE": "Flash-Next default here: phorelstrata when its setup has a run config for the file, else rustingstrata. "
               "On the 2060 Super PolyStrata wrote code at 23-32 tok/s where strata wrote 14-24.5 (ninnix IQ2_XXS "
@@ -3341,6 +3352,8 @@ def poly_set(val: str) -> bool:
 
 def poly_mtp_on(model: Model, v: dict[str, str]) -> bool:
     """strata-poly drafting with an MTP block (the file's own or a draft model's), not DFlash2."""
+    if model.arch == "nemochonk" and not (model.nextn or v.get("PS_DRAFT_MODEL")):
+        return False        # its GGUFs carry no MTP block
     return v.get("PS_DRAFT") == "on" and not (model.is_qwen4 and v.get("PS_DRAFTER") == "dflash2")
 
 
@@ -3604,6 +3617,8 @@ def poly_argv(model: Model, v: dict[str, str]) -> list[str]:
     stem = model.path.stem
     if poly_flash(model, v):
         return poly_flash_argv(model, v)
+    if model.arch == "nemochonk":
+        v = {**v, **NEMO_UNUSED}
     home = poly_dir(model)
     packs = (POLY_UP_DATA if model.arch in POLY_UP_ARCHS else POLY_DATA) / "packs"
     # A pack that PolyStrata's own setup made for this file keeps its learned expert profile.
@@ -5179,6 +5194,8 @@ class SettingsScreen(Screen):
                 return key in POLY_BOTH
             if key in ("PS_ATTN_REQUANT", "PS_LOOP_BF16"):
                 return self.model.arch in INKLING_ARCHS
+            if self.model.arch == "nemochonk" and key in NEMO_UNUSED:
+                return False
             if key == "PS_DRAFTER":
                 return q4 and v.get("PS_DRAFT") == "on"
             if key == "PS_BASINKV":
@@ -5357,6 +5374,8 @@ Source the file records: {m.url or "none"}""")
                       f"head{'s' if self.model.nextn > 1 else ''}.")
         if self.model.arch == "qwen4exp" and key in FLASH_NEXT_NOTES:
             blurb += "\n\n" + FLASH_NEXT_NOTES[key]
+        if self.model.arch == "nemochonk" and key in NEMO_NOTES:
+            blurb += "\n\n" + NEMO_NOTES[key]
         if key.startswith("S_") and self.second is not None and self.second.blocks:
             blurb += f"\n\n{self.second.name} has {self.second.blocks} layers."
         pane.show(f.label, f.flag, blurb)

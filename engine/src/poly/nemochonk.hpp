@@ -245,6 +245,7 @@ private:
     int32_t *h_win_tok_off_ = nullptr, *d_win_tok_off_ = nullptr;
     float *h_win_w_ = nullptr, *d_win_w_ = nullptr;
     std::vector<int32_t> win_ids_, win_cid_, win_crow_;
+    std::vector<int> win_rank_;                  ///< --tail-skip: an expert's best place in the window
     std::vector<float> win_w_;
 
     // Prompt MoE: VRAM-resident experts run through gemm_iq_i8_grouped in chunks while the CPU runs the rest.

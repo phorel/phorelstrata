@@ -376,6 +376,37 @@ void test_forward_splits_and_cache_lifecycle(const fs::path& model_path, const f
     std::printf("PASS: forward splits, streaming copy thread, route_gpu+routes, L.moe_cache lifecycle\n");
 }
 
+// --tail-skip leaves out only the experts outside VRAM from place N on, in a token's own step and in a window.
+void test_tail_skip(const fs::path& model_path) {
+    const std::vector<int32_t> toks = {1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45};
+    auto run = [&](int skip, bool window, std::vector<float>& out) {
+        Options o = base_opts(model_path);
+        o.tail_skip = skip;
+        auto e = Engine::open(o);
+        const int64_t before = e->stats().tail_experts;
+        if (window) e->eval(toks.data(), (int) toks.size(), true);
+        else
+            for (size_t i = 0; i < toks.size(); ++i) e->eval(&toks[i], 1, i + 1 == toks.size());
+        out.assign(e->logits(), e->logits() + kVocab);
+        return e->stats().tail_experts - before;
+    };
+    std::vector<float> off, got;
+    {
+        ScopedEnv no_gpu("STRATA_GPU_EXPERTS", "0");
+        for (const bool window : {false, true}) {
+            CHECK(run(0, window, off) == 0, "tail skip off leaves out no expert");
+            CHECK(run((int) kUsed, window, got) == 0 && max_abs_diff(off.data(), got.data(), kVocab) == 0.0f,
+                  "tail skip at the number of experts used changes nothing");
+            const int64_t left = run(1, window, got);
+            const int64_t all = (int64_t) toks.size() * ((int64_t) kUsed - 1) * 2;     // two MoE layers
+            CHECK(window ? left > 0 && left <= all : left == all, "tail skip 1 leaves out the experts after the first");
+            CHECK(max_abs_diff(off.data(), got.data(), kVocab) > 0.0f, "tail skip 1 moves the logits");
+        }
+    }
+    CHECK(run(0, false, off) == 0 && run(1, false, got) == 0 && max_abs_diff(off.data(), got.data(), kVocab) == 0.0f,
+          "tail skip keeps every expert in VRAM");
+}
+
 void test_mtp_window_rollback_and_draft_step(const fs::path& model_path, const fs::path& draft_path) {
     // Compare plain 1-token greedy decode vs MTP window()/keep() rollback (0 accept, partial accept, full accept)
     // and live draft_step() guesses on a mixed GPU+CPU expert split.
@@ -927,6 +958,7 @@ int main() {
     write_synthetic_nemochonk(model_path, draft_path);
 
     test_forward_splits_and_cache_lifecycle(model_path, draft_path);
+    test_tail_skip(model_path);
     test_mtp_window_rollback_and_draft_step(model_path, draft_path);
     test_kv_q8_and_snapshot_roundtrip(model_path, draft_path);
     test_restore_after_kv_trim(model_path);

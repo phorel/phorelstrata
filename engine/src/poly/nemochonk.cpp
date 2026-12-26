@@ -2319,6 +2319,8 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                 cw[nc] = w;
                 ++nc;
                 ++stats_.gpu_experts;
+            } else if (opt_.tail_skip > 0 && k >= opt_.tail_skip) {
+                ++stats_.tail_experts;
             } else {
                 CpuExpert c{};
                 c.gate = c.up = L.exp_gate + (size_t) e * L.gu_stride;
@@ -2500,6 +2502,13 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
         }
         if (pmode) nemo_prof_add(13, nemo_now_ms() - rt0);
 
+        if (opt_.tail_skip > 0) {      // the best place any token of the window gives each expert
+            win_rank_.assign(ne, n_used_);
+            for (int t = 0; t < n; ++t)
+                for (int k = 0; k < n_used_; ++k)
+                    if (const int e = win_ids_[(size_t) t * n_used_ + k]; e >= 0 && e < n_expert_)
+                        win_rank_[(size_t) e] = std::min(win_rank_[(size_t) e], k);
+        }
         win_cid_.clear();
         win_crow_.clear();
         prompt_ce_.clear();
@@ -2519,6 +2528,8 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                     h_win_w_[total_gpu] = w;
                     ++total_gpu;
                     ++stats_.gpu_experts;
+                } else if (opt_.tail_skip > 0 && win_rank_[(size_t) e] >= opt_.tail_skip) {
+                    ++stats_.tail_experts;
                 } else {
                     CpuExpert c{};
                     c.gate = c.up = L.exp_gate + (size_t) e * L.gu_stride;

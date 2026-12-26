@@ -12,7 +12,7 @@ inline constexpr const char* kPhorelstrataBanner = R"x(  @@@@@@@@@@@@@@@@
   *****====**********    |  _/ ' \/ _ \ '_/ -_) |\__ \  _| '_/ _` |  _/ _` |
   ================       |_| |_||_\___/_| \___|_||___/\__|_| \__,_|\__\__,_|
   =======
-  -------                  local LLM inference for 6-12gB GPUs
+  -------                  local LLM inference for 6-12 GB GPUs
   -------                  version )x" PHORELSTRATA_VERSION R"x(
   -------
 )x";
