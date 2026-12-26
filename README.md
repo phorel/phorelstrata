@@ -17,16 +17,18 @@ On an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linu
 | Model | Quant | Context | Prompt (tokens/s) | Generation (tokens/s)* |
 |---|---|---|---|---|
 | NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 42 |
+| Inkling 2 Mini UD, with DSpark drafter | IQ4_XS | 96K | ~420 | 45 |
 | Qwen4-35B-A3B ThinkingCap, with MTP | IQ4_XS | 128K | ~1070 | 115 |
 | Qwen4-35B-A3B Unbound, with MTP | IQ4_XS | 128K | ~1150 | 102 |
 
-Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 6K
-to 22K for ThinkingCap and 7.5K for Unbound. Both Qwen4 models ran with `--basinkv` and
-`--tail-skip` (7 for ThinkingCap, 5 for Unbound), which is faster but may cost some accuracy. The card was mildly
-overclocked for ThinkingCap.
+Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 17K to
+36K for Inkling, 6K to 22K for ThinkingCap and 7.5K for Unbound. Inkling and both Qwen4 models ran with `--tail-skip` (6
+for Inkling, 7 for ThinkingCap, 5 for Unbound), which is faster but may cost some accuracy. The Qwen4 models also ran
+with `--basinkv`. The card was mildly overclocked for Inkling and ThinkingCap.
 
 \* Typical speed. It varies with the length and kind of answer, how full the chat is, and what else the PC is doing.
-ThinkingCap's longer answers mostly ran at 105 to 130 tokens/s, and NemoChonk slows to 37 at 67K tokens.
+ThinkingCap's longer answers mostly ran at 105 to 130 tokens/s. NemoChonk slows to 37 at 67K tokens. Inkling starts
+slower and reaches 47 to 49 in long answers.
 
 ## What is different from PolyStrata
 
@@ -77,7 +79,7 @@ suggests settings for it. Most of those are estimates.
 
 **Limits**
 
-- Only tested on the PC above, with Qwen4 and NemoChonk measured for speed. Other models may gain too. AMD,
+- Only tested on the PC above, with Qwen4, NemoChonk and Inkling measured for speed. Other models may gain too. AMD,
   Intel, Mac and Windows builds are untested.
 - The new RTX 20 kernels do nothing on newer cards. `STRATA_LOAD_AHEAD=0` turns them off.
 - PolyStrata's installers and releases do not contain these changes: build the engine from the `phorelstrata` branch.
