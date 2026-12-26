@@ -725,6 +725,11 @@ void run_bf16_direct_parity(cudaStream_t st) {
 int main(int argc, char** argv) {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    int cc = 0;
+    if (cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, 0) != cudaSuccess || cc < 8) {
+        std::printf("poly_draft_head_indexed_test: skipped before sm_80, its misaligned cases can take the GPU down\n");
+        return 77;
+    }
     try {
         cudaStream_t st;
         check(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));

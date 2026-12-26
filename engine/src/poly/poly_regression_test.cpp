@@ -3074,7 +3074,11 @@ void test_cuda_kv_cow_prefix_sharing(const fs::path& tmp_dir) {
     };
 
     // CUDA 2-segment KV CoW supports STRATA_POLY_IDX_POOL_FP16=1 for both NVFP4 and Q8_0.
+    int cc_dev = 0, cc = 0;   // NVFP4 needs sm_80
+    const bool nvfp4_ok = cudaGetDevice(&cc_dev) == cudaSuccess &&
+                          cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, cc_dev) == cudaSuccess && cc >= 8;
     for (KvFmt fmt : {KvFmt::kNvfp4, KvFmt::kQ8_0}) {
+        if (fmt == KvFmt::kNvfp4 && !nvfp4_ok) continue;
         bool f16_cow_ok = false;
         try {
             ScopedIdxF16Override f16_guard(1);
@@ -3172,6 +3176,7 @@ void test_cuda_kv_cow_prefix_sharing(const fs::path& tmp_dir) {
     };
 
     for (const CowCase& tc : cases) {
+        if (tc.fmt == KvFmt::kNvfp4 && !nvfp4_ok) continue;
         bool ok = false;
         std::string fail_msg;
         try {

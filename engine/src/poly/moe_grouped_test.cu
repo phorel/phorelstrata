@@ -2532,6 +2532,13 @@ int main(int argc, char** argv) {
         std::printf("poly_moe_grouped_test: no GPU (skip)\n");
         return 77;
     }
+#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+    int cc = 0;
+    if (cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, 0) != cudaSuccess || cc < 8) {
+        std::printf("poly_moe_grouped_test: skipped before sm_80, its misaligned cases can take the GPU down\n");
+        return 77;
+    }
+#endif
     bool bench = false;
     bool bench_q3 = false;
     bool bench_only = false;

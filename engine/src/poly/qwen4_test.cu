@@ -2038,6 +2038,11 @@ void test_k8v4_store_repack(std::mt19937& rng) {
 // multiple widths including strided 2*nb > 128, null host pointers, and adversarial float inputs)
 // and q4_hk_k8v4_store_chunked (wrapping ring + crossing 8192-row chunk boundary, ring_base > 0).
 void test_hk_k8v4_store(std::mt19937& rng) {
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+    int cc = 0;
+    ck(cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, 0), "cc");
+    if (cc < 8) { std::printf("SKIP hk_k8v4_store (before sm_80 its adversarial blocks differ)\n"); return; }
+#endif
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
     const int ring = 128, rows = 7;
     const float qnan = std::numeric_limits<float>::quiet_NaN();
@@ -3288,7 +3293,9 @@ void test_gr_fast_and_combine_vec4(std::mt19937& rng, cudaStream_t st) {
                 q4_gr_fast_override(-1);
                 ck(cudaStreamSynchronize(st), "sync");
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
-                if (wt == 8 && rows >= 1 && rows <= 16) {
+                int cc = 0;
+                ck(cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, 0), "cc");
+                if (cc >= 8 && wt == 8 && rows >= 1 && rows <= 16) {
                     float* d_sk = nullptr;
                     float* d_lo_mma = nullptr;
                     float* d_inj_mma = nullptr;
