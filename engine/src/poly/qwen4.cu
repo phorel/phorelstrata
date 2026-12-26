@@ -7848,6 +7848,7 @@ void q4_gr_norm_quant(const float* r, const float* w_norm, float* xn, void* xq,
         launched("q4_gr_norm_la");
         return;
     }
+#endif
     if (!xq && (xn_f16 != nullptr || i8m_xq != nullptr)) {
 #if !defined(__HIPCC__)
         throw std::invalid_argument("q4_gr_norm_quant: xn_f16/i8m_xq fast path requires HIP");
@@ -7918,6 +7919,7 @@ void q4_gr_write_norm_quant(float* r, const float* block_out, const float* prev_
         launched("q4_gr_norm_la");
         return;
     }
+#endif
     if (!xq && (xn_f16 != nullptr || i8m_xq != nullptr)) {
 #if !defined(__HIPCC__)
         throw std::invalid_argument("q4_gr_write_norm_quant: xn_f16/i8m_xq fast path requires HIP");
