@@ -18,8 +18,9 @@ On an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linu
 | Qwen4-35B-A3B Unbound, with MTP | IQ4_XS | 128K | ~1150 | 102 |
 
 Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 6K
-to 22K for ThinkingCap and 7.5K for Unbound. ThinkingCap ran with `--tail-skip 7`, which trades a little accuracy for
-speed, `--basinkv`, and a mild overclock of the card.
+to 22K for ThinkingCap and 7.5K for Unbound. Both Qwen4 models ran with `--basinkv` and
+`--tail-skip` (7 for ThinkingCap, 5 for Unbound), which is faster but may cost some accuracy. The card was mildly
+overclocked for ThinkingCap.
 
 \* Typical speed. It varies with the length and kind of answer, how full the chat is, and what else the PC is doing.
 ThinkingCap's longer answers mostly ran at 105 to 130 tokens/s, and NemoChonk slows to 37 at 67K tokens.
