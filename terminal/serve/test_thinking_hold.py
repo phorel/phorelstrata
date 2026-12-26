@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import ChatTemplate  # noqa: E402
-from serve.server import HOLD_KEY, REASONING_WRAP_UP, ByteTokenizer, Service, StrataEngine, serve  # noqa: E402
+from serve.server import HOLD_KEY, REASONING_NOTICE, REASONING_WRAP_UP, ByteTokenizer, Service, StrataEngine, serve  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -153,6 +153,60 @@ class HoldCase(unittest.TestCase):
 
     def expected(self, budget, thought=WindowEngine.THOUGHT):
         return thought[:budget] + REASONING_WRAP_UP.split("</think>")[0], WindowEngine.ANSWER
+
+
+class NoticeEngine(WindowEngine):
+    """Goes on with its thought after the note as if it was not there."""
+    def __init__(self, tok, left, **kw):
+        super().__init__(tok, **kw)
+        self.note = tok.encode(REASONING_NOTICE.format(left=left), parse_special=True)
+
+    def _model(self, ids):
+        k = len(self.note)
+        at = next((i for i in range(len(ids) - k + 1) if ids[i:i + k] == self.note), None)
+        return super()._model(ids if at is None else ids[:at] + ids[at + k:])
+
+
+class WrapUpNote(HoldCase):
+    """reasoning_wrap_up_tokens: a note in the thinking, more thinking, then the budget's end as before."""
+    def ask(self, left, budget, configured=False, wrap_up=300, engine=None, **body):
+        self.start()
+        self.engine = self.svc.engine = NoticeEngine(self.tok, left, **(engine or {}))
+        self.svc.reasoning_wrap_up_tokens = wrap_up
+        if configured:
+            self.svc.reasoning_budget_tokens = budget
+        else:
+            body["reasoning_budget_tokens"] = budget
+        return self.chat(max_tokens=2000, **body)
+
+    def test_the_configured_budget_is_where_the_note_comes(self):
+        thought = "Let me think step by step about two plus two. " * 40
+        for can_hold in (True, False):
+            with self.subTest(can_hold=can_hold):
+                got = self.ask(300, 400, configured=True, engine={"thought": thought, "can_hold": can_hold})
+                note = REASONING_NOTICE.format(left=300)
+                self.assertEqual(got[1], WindowEngine.ANSWER)
+                self.assertEqual(got[0], thought[:400] + note + thought[400:700 - len(note)]
+                                 + REASONING_WRAP_UP.split("</think>")[0])
+                self.assertEqual(len(self.engine.passes), 3)
+                if can_hold:
+                    self.assertEqual([p["finish"] for p in self.engine.passes[:2]], ["hold", "hold"])
+
+    def test_a_requests_own_budget_stays_the_most_it_thinks(self):
+        thought = "Let me think step by step about two plus two. " * 40
+        got = self.ask(300, 700, engine={"thought": thought})
+        self.assertEqual(got[0].index(REASONING_NOTICE.format(left=300)), 400)
+        self.assertEqual(len(got[0]), 700 + len(REASONING_WRAP_UP.split("</think>")[0]))
+
+    def test_a_model_that_ends_by_itself_after_the_note_is_not_cut(self):
+        thought = "Let me think step by step about two plus two. " * 10
+        got = self.ask(300, 400, configured=True, engine={"thought": thought})
+        self.assertEqual(got, (thought[:400] + REASONING_NOTICE.format(left=300) + thought[400:], WindowEngine.ANSWER))
+        self.assertEqual(len(self.engine.passes), 2)
+
+    def test_short_thinking_gets_no_note_and_off_is_as_before(self):
+        self.assertEqual(self.ask(300, 400, configured=True), (WindowEngine.THOUGHT, WindowEngine.ANSWER))
+        self.assertEqual(self.ask(300, 20, wrap_up=0), self.expected(20))
 
 
 class ThinkingHold(HoldCase):

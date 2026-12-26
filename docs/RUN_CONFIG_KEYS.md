@@ -336,6 +336,7 @@ code checks. "Not checked" means the code accepts any value and the engine or th
 | `decode_quantum` | tokens | 0, or 8 to 4096 (from the server's help text) | 64 |
 | `repeat_stop_tokens` | tokens | whole number, 0 or more (0 = off) | 256 |
 | `reasoning_budget_tokens` | tokens | whole number; 0 or less = no budget | none |
+| `reasoning_wrap_up_tokens` | tokens | whole number, 0 or more: the model is told its thinking budget is nearly used and may think this much longer | 0 |
 | `thinking_max_codeblocks` | blocks | whole number, 0 or more | 0 |
 | `sampling.temperature` | - | 0 or more | model card |
 | `sampling.top_p` | - | above 0, up to 1 | model card |

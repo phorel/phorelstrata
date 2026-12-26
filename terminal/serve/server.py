@@ -132,6 +132,7 @@ from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file spli
     RATE_MIN_SPAN_S,
     RATE_WINDOW_S,
     REASONING_CLOSE,
+    REASONING_NOTICE,
     REASONING_WRAP_UP,
     REPEAT_STOP_TOKENS,
     SESSION_WAIT_MAX_S,
@@ -12118,6 +12119,7 @@ class Service:
         self.reasoning_loop_recovery = False
         self.reasoning_budget_configured = False         # the config named reasoning_budget_tokens (0 included): no family default
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
+        self.reasoning_wrap_up_tokens = 0                # opt-in: tokens to think on after a note that the budget is nearly used
         self.thinking_max_codeblocks = 0                 # opt-in: close thinking after N completed ``` code blocks (0: off)
         self.script_filter = "off"                       # opt-in: off | auto | ban-cjk (#1967)
         self._script_vocab_lock = threading.Lock()
@@ -18038,6 +18040,9 @@ class Service:
                 budget = self.reasoning_budget(sampling, allow_zero=False)
         else:
             budget = None
+        grace = self.reasoning_wrap_up_tokens if thinking and not explicit_zero_budget else 0
+        if budget and grace and not req_has_budget:
+            budget += grace                 # the configured budget is where the note comes; a request's own stays the most it thinks
         req_sf = validate_script_filter((sampling or {}).get("script_filter"))
         sf_mode = self.script_filter if req_sf is None else req_sf
         req_cb = validate_thinking_max_codeblocks((sampling or {}).get("thinking_max_codeblocks"))
@@ -18073,6 +18078,7 @@ class Service:
                 print(f"[strata] thinking capped at {max_new - reserve} of max_tokens {max_new} to leave room for "
                       f"the answer (budget {budget})", flush=True)
                 budget = max(1, max_new - reserve)
+        notice = budget - min(grace, budget // 2) if budget and grace else None     # the reasoning tokens before the note
         opened = self._prompt_opened(ids)
         if suppress_tools:
             tools, declared_only, deferred = None, True, False
@@ -18419,6 +18425,9 @@ class Service:
                             if (native_budget_ok and budget is not None and not wrap_pending) else None
                         )
                         native_budget_active = native_think_cfg is not None
+                        if native_budget_active or budget is None:
+                            notice = None
+                        limit = budget if notice is None else notice        # where this pass stops thinking
                         native_backstop = (
                             int(budget) + len(native_think_cfg.get("inject_ids") or native_think_cfg["end_ids"]) + 4
                             if (native_budget_active and budget is not None) else None
@@ -18431,7 +18440,7 @@ class Service:
                             if native_budget_active:
                                 pass_sampling[THINK_BUDGET_KEY] = native_think_cfg
                             elif held:
-                                pass_sampling[HOLD_KEY] = (max(1, int(budget) - thought), int(hold_end))
+                                pass_sampling[HOLD_KEY] = (max(1, int(limit) - thought), int(hold_end))
                             if prefix_at is not None:
                                 pass_sampling[PREFIX_AT_KEY] = int(prefix_at)
                             if extra_marks:
@@ -18915,7 +18924,7 @@ class Service:
                                             thought += 1
                                         # at a clean point: no tag held back, no character split across tokens
                                         if (not draining_stop and parser.state == "reasoning"
-                                                and thought >= budget and parser.clean and not detok.pending()):
+                                                and thought >= limit and parser.clean and not detok.pending()):
                                             wrap = True
                                             if _trigger_continuation():
                                                 stop_gen = True
@@ -19180,7 +19189,11 @@ class Service:
                         # was generated plus the wrap-up, so the engine continues from the prefix it already holds.
                         # A forced call (tool_choice) is opened the same way: after the wrap-up, or where the
                         # thinking ended, after the blank line the template puts before a call.
-                        if wrap:
+                        noted = wrap and notice is not None and loop_wrap_score is None and not wrap_reason
+                        if noted:
+                            text = REASONING_NOTICE.format(left=max(1, budget - thought))
+                            notice = None
+                        elif wrap:
                             budget = st["thinking_budget"] = None
                             if self.call_format == "inkling":
                                 # #273: Inkling 2's thinking is a block of its own.  End it as the model does and open
@@ -19199,7 +19212,8 @@ class Service:
                             text = force
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
-                        force = None
+                        if not noted:
+                            force = None
                         extra = self.tok.encode(text, parse_special=True)
                         if max_new - n - len(extra) < 1:
                             break                       # no room left to answer: "length", as without a budget
@@ -19215,6 +19229,9 @@ class Service:
                             elif wrap_reason:
                                 print(f"[strata] thinking {wrap_reason}: wrapping up the thinking", flush=True)
                                 wrap_reason = ""
+                            elif noted:
+                                print(f"[strata] thinking at {thought} tokens: told the model it has about "
+                                      f"{budget - thought} left (reasoning_wrap_up_tokens)", flush=True)
                             else:
                                 print(f"[strata] thinking budget reached ({thought} tokens): wrapping up the thinking",
                                       flush=True)
@@ -19226,6 +19243,8 @@ class Service:
                             self._note(n, evs, st, rate)
                             for ev in evs:
                                 yield "event", ev
+                        if noted:
+                            thought += len(extra)
                         if stops is not None and stops.hit is not None:
                             finish = "stop"
                             break
@@ -22573,6 +22592,9 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
     budget = over["reasoning_budget_tokens"] if "reasoning_budget_tokens" in over else cfg.get("reasoning_budget_tokens")
     if budget is not None:
         budget_tokens(budget)
+    wrap_up = cfg.get("reasoning_wrap_up_tokens", 0)
+    if isinstance(wrap_up, bool) or not isinstance(wrap_up, int) or wrap_up < 0:
+        raise ValueError(f"\"reasoning_wrap_up_tokens\" must be a whole number >= 0 (0 = no note), not {wrap_up!r}")
     sf_mode = validate_script_filter(over["script_filter"] if "script_filter" in over else cfg.get("script_filter"))
     if sf_mode is None:
         sf_mode = "off"
@@ -22639,6 +22661,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "repeat_stop_tokens": rs,
         "reasoning_budget_configured": budget is not None,
         "reasoning_budget_tokens": budget if budget is not None else 0,
+        "reasoning_wrap_up_tokens": wrap_up,
         "thinking_max_codeblocks": max_cb,
         "script_filter": sf_mode,
         "reasoning_loop_recovery": loops,

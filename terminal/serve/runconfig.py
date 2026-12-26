@@ -25,6 +25,7 @@ EDITABLE = [
     ("sampling.top_k", ("sampling", "int>=0"), "Default top_k for requests that send none (0 = off; the engine keeps at most 64)"),
     ("sampling.min_p", ("sampling", "0<=x<=1"), "Default min_p for requests that send none"),
     ("reasoning_budget_tokens", "int>=0", "Cap the thinking of every request at this many tokens (0 or empty: no cap)"),
+    ("reasoning_wrap_up_tokens", "int>=0", "Tokens the model may still think after a note that its thinking budget is nearly used (0: no note)"),
     ("thinking_max_codeblocks", "int>=0", "End thinking once it completes this many fenced code blocks (0: off)"),
     ("script_filter", ("enum", ["off", "auto", "ban-cjk"]),
      "Filter unprompted non-Latin scripts in replies: off (default), auto, or ban-cjk"),

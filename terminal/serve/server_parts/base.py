@@ -116,6 +116,9 @@ def fit_floor(ctx: int) -> int:
 REASONING_CLOSE = "\n</think>\n\n"
 
 
+# "reasoning_wrap_up_tokens": written into the thinking when that many tokens are left of the budget; the thinking goes on.
+REASONING_NOTICE = ("\n\nI have about {left} tokens left to think. I should finish what matters most now, settle on my "
+                    "answer, and stop thinking before they run out.\n\n")
 REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
 
 

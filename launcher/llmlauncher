@@ -1559,6 +1559,23 @@ max_tokens (48750 of 65000, 24576 of 32768). A benchmark's own --reasoning-budge
 flag only labels its results and never reaches the server, so set the budget here.
 
 Recommended: blank, or a few thousand tokens to keep thinking short."""),
+    F("PS_WRAP_UP", "wrap-up tokens", "optint", "", "reasoning_wrap_up_tokens", """\
+PhorelStrata only. Tells the model that its thinking budget is nearly used, and
+lets it think this many tokens more. When the reasoning budget is reached, the
+server writes a note into the thinking: about N tokens left, finish what matters,
+settle on an answer. If the model is still thinking after N more, its thinking is
+ended as before. Blank or 0 is off: thinking is cut at the budget without notice.
+
+Example: reasoning budget 16000 and 4000 here gives the note at 16000 and the
+cut at 20000. With the budget blank, or one the client sent, the limit stays
+where it was and the note comes N tokens before it, at half of it at the earliest.
+
+The request's max_tokens must leave room for the thinking and the answer: about a
+quarter of it is kept for the answer.
+
+The model may ignore the note. Its effect on answers is not measured.
+
+Recommended: blank; 4000 with a reasoning budget of 16000 to try it."""),
 
     F("PS_REASONING_EFFORT", "reasoning effort", "peffort", "default", "reasoning_effort", """\
 PhorelStrata only. How hard the model thinks, as the server's default for every
@@ -2441,7 +2458,7 @@ SECTIONS = [
                     "PS_TAIL_SKIP", "PS_ATTN_REQUANT", "PS_LOOP_BF16", "PS_EXPERT_SWAPS", "PS_RAM_EXPERTS", "PS_LOCK_EXPERTS",
                     "PS_PROMPT_CACHE", "PS_CONV_CACHE", "PS_CONV_DISK", "PS_CHECKPOINT_DTYPE", "PS_PARALLEL", "PS_BATCH_MTP", "PS_SPEC", "PS_SPEC_MIN_P",
                     "PS_MTP_Q4", "PS_MTP_VOCAB", "PS_PREFILL", "PS_EXPERT_CACHE", "PS_PROFILE", "PS_EXPDEC", "PS_KV_GROW", "PS_MMAP_EXPERTS",
-                    "PS_REASONING_BUDGET", "PS_REASONING_EFFORT", "PS_EFFORT_POS", "PS_LOOP_RECOVERY", "PS_LOOP_GUARD",
+                    "PS_REASONING_BUDGET", "PS_WRAP_UP", "PS_REASONING_EFFORT", "PS_EFFORT_POS", "PS_LOOP_RECOVERY", "PS_LOOP_GUARD",
                     "PS_ANTHROPIC_THINKING", "PS_PRESERVE_THINKING", "PS_DROP_OLDEST",
                     "PS_TRUNCATE_MIDDLE", "PS_FIT_MAX", "PS_IDLE_UNLOAD"]),
     ("PhorelStrata tuning", ["PS_COLD_LUT", "PS_DEFER_RANK", "PS_LAYER_SPLIT", "PS_NO_GPU_EXPERTS", "PS_STAGE_MIB", "PS_STAGE_AHEAD",
@@ -2481,7 +2498,7 @@ POLY_ENV_ROLLBACK = {"PS_MOE_FUSED": "STRATA_POLY_MOE_FUSED", "PS_GR_FAST": "STR
                      "PS_DENSE_TC_KEEP": "STRATA_POLY_DENSE_TC_KEEP", "PS_DEFER_GR": "STRATA_POLY_DEFER_GR",
                      "PS_DF2_FUSED_TOPK": "STRATA_POLY_DF2_FUSED_TOPK"}
 POLY_FLASH_ONLY = {"PS_SPEC", "PS_SPEC_MIN_P", "PS_MTP_Q4", "PS_MTP_VOCAB", "PS_PREFILL", "PS_EXPERT_CACHE", "PS_PROFILE", "PS_EXPDEC", "PS_KV_GROW", "PS_MMAP_EXPERTS"}
-POLY_BOTH = {"PS_KV", "PS_LOOKUP", "PS_PROMPT_CACHE", "PS_CONV_CACHE", "PS_PARALLEL", "PS_REASONING_BUDGET",
+POLY_BOTH = {"PS_KV", "PS_LOOKUP", "PS_PROMPT_CACHE", "PS_CONV_CACHE", "PS_PARALLEL", "PS_REASONING_BUDGET", "PS_WRAP_UP",
              "PS_REASONING_EFFORT", "PS_EFFORT_POS", "PS_LOOP_RECOVERY", "PS_LOOP_GUARD", "PS_ANTHROPIC_THINKING", "PS_PRESERVE_THINKING",
              "PS_DROP_OLDEST", "PS_TRUNCATE_MIDDLE", "PS_FIT_MAX", "PS_IDLE_UNLOAD", *POLY_SAMPLING}
 POLY_SHARED = {"ENGINE", "CTX", "HOST", "PORT", "ALIAS", "MEM_MAX", "MEM_HIGH", "SECOND", "MMPROJ", "Q4_TEMPLATE",
@@ -3513,6 +3530,9 @@ def poly_flash_argv(model: Model, v: dict[str, str]) -> list[str]:
     cfg.pop("reasoning_budget_tokens", None)
     if v["PS_REASONING_BUDGET"].strip():
         cfg["reasoning_budget_tokens"] = int(v["PS_REASONING_BUDGET"])
+    cfg.pop("reasoning_wrap_up_tokens", None)
+    if v["PS_WRAP_UP"].strip():
+        cfg["reasoning_wrap_up_tokens"] = int(v["PS_WRAP_UP"])
     cfg.pop("reasoning_effort", None)
     if v["PS_REASONING_EFFORT"] != "default":
         e = v["PS_REASONING_EFFORT"]
@@ -3772,6 +3792,9 @@ def poly_argv(model: Model, v: dict[str, str]) -> list[str]:
         cfg["parallel"] = int(v["PS_PARALLEL"])
     if v["PS_REASONING_BUDGET"].strip():
         cfg["reasoning_budget_tokens"] = int(v["PS_REASONING_BUDGET"])
+    cfg.pop("reasoning_wrap_up_tokens", None)
+    if v["PS_WRAP_UP"].strip():
+        cfg["reasoning_wrap_up_tokens"] = int(v["PS_WRAP_UP"])
     cfg.pop("reasoning_effort", None)
     if v["PS_REASONING_EFFORT"] != "default":
         e = v["PS_REASONING_EFFORT"]
