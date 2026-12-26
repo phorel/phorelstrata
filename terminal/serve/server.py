@@ -2324,7 +2324,7 @@ class ConvCacheLog:
 
 def poly_engine(cfg: dict) -> bool:
     """The run config starts strata-poly (the engine of the models PolyStrata adds), not the Strata project's."""
-    return Path(str(cfg.get("exe") or "")).stem.lower() in ("strata-poly", "strata-glm")   # its name before 10-05
+    return Path(str(cfg.get("exe") or "")).stem.lower() in ("phorelstrata", "strata-poly", "strata-glm")   # its name before 10-05
 
 
 def poly_basinkv_args(cfg: dict, args: list[str]) -> list[str]:
@@ -3103,7 +3103,7 @@ class StrataEngine:
     def disk_sessions(self) -> bool:
         """SAVE / RESTORE: the Strata project's engine has them.  strata-poly says so in its INFO line (sessions=1);
         one from before that, and strata-glm, answer them with a refusal (issue 114)."""
-        if Path(str(self.spawn[0])).stem.lower() not in ("strata-poly", "strata-glm"):
+        if Path(str(self.spawn[0])).stem.lower() not in ("phorelstrata", "strata-poly", "strata-glm"):
             return True
         return bool((self.info or {}).get("sessions"))
 
@@ -10745,7 +10745,7 @@ def effective_shared_prefix_mib(cfg: dict, args: list[str] | None = None) -> int
 
 
 def _is_poly_binary(cfg: dict, exe: str) -> bool:
-    return poly_engine(cfg) or Path(str(exe or "")).stem.lower() in ("strata-poly", "strata-glm")
+    return poly_engine(cfg) or Path(str(exe or "")).stem.lower() in ("phorelstrata", "strata-poly", "strata-glm")
 
 
 def _is_qwen4_effort_config(cfg: dict, exe: str | None = None, tok=None) -> bool:

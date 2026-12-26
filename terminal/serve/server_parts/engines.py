@@ -912,7 +912,7 @@ def parallel_args(cfg: dict, args: list[str]) -> list[str]:
         return []
     # (on a layer split the pipelined groups each hold up to 8 slots - 16 in a HIP engine with wide windows - so more than 8 is
     # not a limit there: the engine says how many slots it runs, INFO batch_slots)
-    if Path(str(cfg.get("exe") or "")).stem.lower() in ("strata-poly", "strata-glm"):   # serve.server.poly_engine()
+    if Path(str(cfg.get("exe") or "")).stem.lower() in ("phorelstrata", "strata-poly", "strata-glm"):   # serve.server.poly_engine()
         if n > POLY_PARALLEL_MAX:
             print(f'[strata] "parallel": {n} - strata-poly writes at most {POLY_PARALLEL_MAX} answers together; it will '
                   f"use {POLY_PARALLEL_MAX}", flush=True)
