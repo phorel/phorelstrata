@@ -7,6 +7,17 @@ The work is on the `phorelstrata` branch, which
 last took in PolyStrata's changes on 21 December 2026. All credit for the engine goes to
 [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata).
 
+## Speeds
+
+On an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linux:
+
+| Model | Quant | Context | Prompt (tokens/s) | Generation (tokens/s) |
+|---|---|---|---|---|
+| NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 42 |
+
+Context is the size the model was loaded with. Prompt speed is for new prompts of 7K to 20K tokens. Generation is for
+short chats and slows down as a chat fills up: NemoChonk wrote 37 tokens/s with 67K tokens in the chat.
+
 ## What is different from PolyStrata
 
 Measured on an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linux, with ThinkingCap
@@ -40,7 +51,8 @@ compared with the current PolyStrata release.
 
 **Limits**
 
-- Only tested on the PC above. The other models may gain too, but their speed has not been measured. AMD, Intel, Mac
+- Only tested on the PC above, with the models in the speed table and Qwen4. Other models may gain too, but that has not
+  been measured. AMD, Intel, Mac
   and Windows builds are untested.
 - The new RTX 20 kernels do nothing on newer cards. `STRATA_LOAD_AHEAD=0` turns them off.
 - PolyStrata's installers and releases do not contain these changes: build the engine from the `phorelstrata` branch.
