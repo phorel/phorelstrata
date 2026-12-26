@@ -11,14 +11,18 @@ last took in PolyStrata's changes on 26 December 2026. All credit for the engine
 
 On an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linux:
 
-| Model | Quant | Context | Prompt (tokens/s) | Generation (tokens/s) |
+| Model | Quant | Context | Prompt (tokens/s) | Generation (tokens/s)* |
 |---|---|---|---|---|
 | NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 42 |
+| Qwen4-35B-A3B ThinkingCap, with MTP | IQ4_XS | 128K | ~1070 | 115 |
 | Qwen4-35B-A3B Unbound, with MTP | IQ4_XS | 128K | ~1150 | 102 |
 
-Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 7.5K
-for Qwen4. Generation is for short chats. NemoChonk slows down as a chat fills up, to 37 tokens/s at 67K tokens. Qwen4's
-speed depends on how many of the MTP drafts are accepted, so it varies with the text.
+Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 6K
+to 22K for ThinkingCap and 7.5K for Unbound. ThinkingCap ran with `--tail-skip 7`, which trades a little accuracy for
+speed, `--basinkv`, and a mild overclock of the card.
+
+\* Typical speed. It varies with the length and kind of answer, how full the chat is, and what else the PC is doing.
+ThinkingCap's longer answers mostly ran at 105 to 130 tokens/s, and NemoChonk slows to 37 at 67K tokens.
 
 ## What is different from PolyStrata
 
