@@ -119,8 +119,8 @@ def build_json_platform(platform_key: str) -> str:
 def executable_names(platform_key: str) -> tuple[str, str]:
     """Return `(poly_exe_name, vision_exe_name)` for `platform_key`."""
     if normalize_platform(platform_key) == "win32-x64":
-        return "strata-poly.exe", "strata-vision.exe"
-    return "strata-poly", "strata-vision"
+        return "phorelstrata.exe", "strata-vision.exe"
+    return "phorelstrata", "strata-vision"
 
 
 def poly_release_asset_name(platform_key: str, combined_src: str | None = None) -> str:

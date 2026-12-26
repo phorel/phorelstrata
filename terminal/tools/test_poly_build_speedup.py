@@ -793,7 +793,7 @@ class ReleaseScriptsAndSetupTests(unittest.TestCase):
                 bdir = Path(bdir)
                 bdir.mkdir(parents=True, exist_ok=True)
                 if target == "strata-poly":
-                    (bdir / "strata-poly").write_bytes(ELF_BYTES)
+                    (bdir / "phorelstrata").write_bytes(ELF_BYTES)
                 else:
                     (bdir / "bin").mkdir(parents=True, exist_ok=True)
                     (bdir / "bin" / "strata-vision").write_bytes(ELF_BYTES + b"V")
@@ -887,7 +887,7 @@ class ReleaseScriptsAndSetupTests(unittest.TestCase):
                 bdir = Path(bdir)
                 bdir.mkdir(parents=True, exist_ok=True)
                 if target == "strata-poly":
-                    (bdir / "strata-poly").write_bytes(MACHO_BYTES)
+                    (bdir / "phorelstrata").write_bytes(MACHO_BYTES)
                 else:
                     (bdir / "bin").mkdir(parents=True, exist_ok=True)
                     (bdir / "bin" / "strata-vision").write_bytes(MACHO_BYTES + b"V")

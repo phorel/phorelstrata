@@ -329,6 +329,7 @@ if(STRATA_METAL_POLY)
     ${S}/core/conversation_memory.cpp ${S}/core/conversation_file.cpp ${S}/spec/draft_policy.cpp
     ${S}/spec/suffix_drafter.cpp)
   # the CPU experts' rows and the tensor types read on the host are the Strata quant layer's: no ggml
+  set_target_properties(strata-poly PROPERTIES OUTPUT_NAME phorelstrata)
   target_include_directories(strata-poly PRIVATE ${S}/poly ${CMAKE_CURRENT_SOURCE_DIR}/src/poly)
   target_link_libraries(strata-poly PRIVATE strata_poly_metal_kernels strata_poly_xgrammar strata_quant)
   target_compile_definitions(strata-poly PRIVATE STRATA_VERSION="0.1.63-metal-poly" STRATA_POLY_HAVE_DISK_STORE=1)

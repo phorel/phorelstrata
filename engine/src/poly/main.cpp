@@ -100,6 +100,7 @@
 #endif
 
 #include "strata/core/vision_shm.hpp"
+#include "strata/poly/phorelstrata.hpp"
 #if defined(STRATA_GPU_METAL)
 #include "../../metal/src/poly/hw_topo.hpp"
 #endif
@@ -11741,6 +11742,10 @@ static bool poly_load_control_vectors(const Options& o, std::string& err) {
 
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {     // the server prints this at its start
+        std::fputs(kPhorelstrataBanner, stdout);
+        return 0;
+    }
     std::set_terminate(on_terminate);
     install_poly_stop_signals();
     no_power_throttling();

@@ -1802,7 +1802,8 @@ VEXE = "strata-vision.exe" if WIN else "strata-vision"
 # otherwise.
 # It was called strata-glm, after its first model, and an install from then has that name and folder in its run
 # config (poly_config(), update_poly_engine()).
-POLY_EXE = "strata-poly.exe" if WIN else "strata-poly"
+POLY_EXE = "phorelstrata.exe" if WIN else "phorelstrata"
+UPSTREAM_POLY_EXE = "strata-poly.exe" if WIN else "strata-poly"     # its name in PolyStrata
 # The ready-made one (tools/make_poly_release.py): an asset named after the source_hash() of the engine and the
 # encoder in it (poly_asset()), so a checkout finds the build of its own source or none.  STRATA_POLY_PREBUILT_URL:
 # another folder, a local one too.
@@ -11191,7 +11192,7 @@ def resolve_rope(ctx: int, scaling, scale, trained: int = 262144):
 # ------------------------------------------------------------------------------------------------ GLM 5.3 Flash
 def poly_config(cfg: dict) -> bool:
     """A run config of strata-poly, under this name or the one it had."""
-    return Path(str(cfg.get("exe", ""))).name in (POLY_EXE, OLD_POLY_EXE)
+    return Path(str(cfg.get("exe", ""))).name in (POLY_EXE, UPSTREAM_POLY_EXE, OLD_POLY_EXE)
 
 
 # The estimates below take a size's entry: what MODELS, or a family's own "models", says of it (family_models()).

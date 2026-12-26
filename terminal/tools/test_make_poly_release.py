@@ -39,7 +39,7 @@ SRC_METAL = "1122334455667788"
 def _write_win_candidate(folder: Path, meta: dict, *, poly_bytes: bytes = b"MZ\x90\x00poly",
                          vision_bytes: bytes = b"MZ\x90\x00vis") -> Path:
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "strata-poly.exe").write_bytes(poly_bytes)
+    (folder / "phorelstrata.exe").write_bytes(poly_bytes)
     (folder / "strata-vision.exe").write_bytes(vision_bytes)
     (folder / "BUILD.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     return folder
@@ -49,7 +49,7 @@ def _write_linux_tarball(archive: Path, meta: dict, *, poly_bytes: bytes = b"\x7
                          vision_bytes: bytes = b"\x7fELFvis", extra: dict[str, bytes] | None = None) -> Path:
     with tarfile.open(archive, "w:gz") as tf:
         items = {
-            "strata-poly": (poly_bytes, 0o755),
+            "phorelstrata": (poly_bytes, 0o755),
             "strata-vision": (vision_bytes, 0o755),
             "BUILD.json": (json.dumps(meta).encode("utf-8"), 0o644),
         }
@@ -139,7 +139,7 @@ class WindowsCublasDiscoveryTests(unittest.TestCase):
     def test_smoke_test_fails_fast_when_cublas64_13_missing(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            poly = root / "strata-poly.exe"
+            poly = root / "phorelstrata.exe"
             poly.write_bytes(b"MZ")
             with self.assertRaises(SystemExit) as cm:
                 mpr.run_smoke_tests(
@@ -154,7 +154,7 @@ class WindowsCublasDiscoveryTests(unittest.TestCase):
             dll_dir = root / "cuda" / "bin" / "x64"
             dll_dir.mkdir(parents=True)
             (dll_dir / "cublas64_13.dll").write_bytes(b"dll")
-            poly = root / "strata-poly.exe"
+            poly = root / "phorelstrata.exe"
             vis = root / "strata-vision.exe"
             poly.write_bytes(b"MZ")
             vis.write_bytes(b"MZ")
@@ -311,12 +311,12 @@ class ZeroDiffBinaryReuseTests(unittest.TestCase):
                 cand_dir, root / "work1", component="engine", expected_hash=SRC_ENGINE,
                 platform_key="win32-x64", backend="cuda",
             )
-            self.assertEqual(hit["binary"].name, "strata-poly.exe")
+            self.assertEqual(hit["binary"].name, "phorelstrata.exe")
 
             # Zip reuse
             win_zip = root / "prev-win.zip"
             with zipfile.ZipFile(win_zip, "w") as zf:
-                for name in ("strata-poly.exe", "strata-vision.exe", "BUILD.json"):
+                for name in ("phorelstrata.exe", "strata-vision.exe", "BUILD.json"):
                     zf.write(cand_dir / name, name)
             vhit = mpr.resolve_reuse_candidate(
                 win_zip, root / "work2", component="vision", expected_hash=SRC_VISION,
@@ -334,7 +334,7 @@ class ZeroDiffBinaryReuseTests(unittest.TestCase):
                 lin_tar, root / "work3", component="engine", expected_hash=SRC_ENGINE,
                 platform_key="linux-x64", backend="cuda",
             )
-            self.assertEqual(lhit["binary"].name, "strata-poly")
+            self.assertEqual(lhit["binary"].name, "phorelstrata")
 
     def test_fail_closed_on_mismatches_and_path_traversal(self):
         with tempfile.TemporaryDirectory() as d:
@@ -382,7 +382,7 @@ class ZeroDiffBinaryReuseTests(unittest.TestCase):
             # macOS missing or mismatched metal_src rejected
             mac_dir = root / "mac-cand"
             mac_dir.mkdir()
-            (mac_dir / "strata-poly").write_bytes(b"\xcf\xfa\xed\xfemacho")
+            (mac_dir / "phorelstrata").write_bytes(b"\xcf\xfa\xed\xfemacho")
             mac_meta = mpr.build_release_metadata(
                 platform_key="darwin-arm64", version="0.1.66", engine_src=SRC_ENGINE,
                 vision_src=SRC_VISION, commit=COMMIT_40, tag="v0.2.20-poly.17",
@@ -430,7 +430,7 @@ class ZeroDiffBinaryReuseTests(unittest.TestCase):
                         "cuobjdump_ptx_arches": [],
                         "needed_libs": ["libc.so.6", "libcublas.so.13"],
                         "bundled_libs": [],
-                        "binaries": ["strata-poly", "strata-vision"],
+                        "binaries": ["phorelstrata", "strata-vision"],
                     }):
                 rc = mpr.main([
                     str(out),
@@ -495,7 +495,7 @@ class ZeroDiffBinaryReuseTests(unittest.TestCase):
             def fake_cmake(src, bdir, target, defs, vcvars, bat, *, jobs=None):
                 built_targets.append(target)
                 Path(bdir).mkdir(parents=True, exist_ok=True)
-                (Path(bdir) / "strata-poly").write_bytes(b"\x7fELFnewpoly")
+                (Path(bdir) / "phorelstrata").write_bytes(b"\x7fELFnewpoly")
 
             orig_which = shutil.which
             with mock.patch.object(mpr, "detect_target_platform", return_value=("linux-x64", "cuda")), \
@@ -515,7 +515,7 @@ class ZeroDiffBinaryReuseTests(unittest.TestCase):
                         "cuobjdump_ptx_arches": [],
                         "needed_libs": ["libc.so.6"],
                         "bundled_libs": [],
-                        "binaries": ["strata-poly", "strata-vision"],
+                        "binaries": ["phorelstrata", "strata-vision"],
                     }):
                 rc = mpr.main([
                     str(out_partial),
@@ -598,7 +598,7 @@ class G0AttestationAndSourceArchiveTests(unittest.TestCase):
                     "cuobjdump_ptx_arches": [],
                     "needed_libs": ["libc.so.6", "libcublas.so.13"],
                     "bundled_libs": [],
-                    "binaries": ["strata-poly", "strata-vision"],
+                    "binaries": ["phorelstrata", "strata-vision"],
                 }),
                 ("win32-x64", "cuda", "windows_pe", {
                     "toolkit": "cuda-13.0",
