@@ -327,7 +327,7 @@ class FitMaxTokens(unittest.TestCase):
         self.assertIn("no room to answer", b["error"]["message"])
 
 
-class VisionTempFiles(unittest.TestCase):
+class VisionRequestFiles(unittest.TestCase):
     """A request's combined image file (req-*.sve, ~10 MB a picture) goes with the request: one refused after prepare()
     wrote it (the engine starting, no room) or whose answer never started left it in the vision directory for good."""
 
@@ -335,8 +335,16 @@ class VisionTempFiles(unittest.TestCase):
                                          {"type": "image", "source": "x.png"}]}]
 
     @staticmethod
-    def leftovers(d):
-        return sorted(p.name for p in Path(d).glob("req-*.sve"))
+    def in_shm():
+        # #874: on Linux the file goes to /dev/shm when that has room; its name carries only the process id
+        shm = Path("/dev/shm")
+        return sorted(p.name for p in shm.glob(f"strata-vision-{os.getpid()}-req-*.sve")) if shm.is_dir() else []
+
+    def setUp(self):
+        self.shm_before = set(self.in_shm())     # what earlier tests in this process left there is not this test's
+
+    def leftovers(self, d):
+        return sorted(p.name for p in Path(d).glob("req-*.sve")) + [n for n in self.in_shm() if n not in self.shm_before]
 
     def test_a_refused_request_writes_none(self):
         from serve.server import EngineStarting
@@ -351,8 +359,10 @@ class VisionTempFiles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no room to answer"):
                 svc.prepare(self.MSGS, None, {})
             engine.max_context = CTX
+            svc.fit_max_tokens = False                               # #545: the default shortens it instead
             with self.assertRaisesRegex(ValueError, "exceeds the context"):
                 svc.prepare(self.MSGS, None, {}, CTX)
+            svc.fit_max_tokens = True
             self.assertEqual(self.leftovers(d), [])
             svc.prepare(self.MSGS, None, {}, 16)                     # one that fits has it
             self.assertEqual(len(self.leftovers(d)), 1)
@@ -8689,14 +8699,14 @@ class StrataPinHttpAndPreemption(unittest.TestCase):
         self.svc.config_effort = "medium"
         self.assertEqual(self.svc.reasoning_effort_info()["default_effort"], "high")
 
-        # Switching effort_end=True reports effort_position="end"
+        # Even if effort_end=True is forced on Qwen4, /v1/status and /props still report "start" (#913)
         self.svc.effort_end = True
         self.svc.config_effort = None
         for path in ("/v1/status", "/props"):
             code, body = get_json(path)
             self.assertEqual(code, 200)
             re_meta = body["reasoning_effort"]
-            self.assertEqual(re_meta["effort_position"], "end", path)
+            self.assertEqual(re_meta["effort_position"], "start", path)
             self.assertEqual(re_meta["default_effort"], "high", path)
 
         # Hy4 always reports effort_position="start" and normalizes config_effort="low" -> "high", "off" -> "none"
@@ -8714,7 +8724,7 @@ class StrataPinHttpAndPreemption(unittest.TestCase):
         self.assertEqual(self.svc.reasoning_effort_info()["default_effort"], "none")
         self.svc.config_effort = None
 
-        # Bundled Qwen3.8 template reports default_effort="xhigh" and supported_efforts
+        # Bundled Qwen3.8 template reports default_effort="xhigh", supported_efforts, and keeps #458 opt-in "end"
         self.svc.hy4 = False
         self.svc.call_format = "function"
         self.svc.effort_end = False
@@ -8722,6 +8732,12 @@ class StrataPinHttpAndPreemption(unittest.TestCase):
         self.assertEqual(re_q38["effort_position"], "start")
         self.assertEqual(re_q38["default_effort"], "xhigh")
         self.assertEqual(re_q38["supported_efforts"], ["none", "low", "medium", "xhigh"])
+        self.svc.effort_end = True
+        for path in ("/v1/status", "/props"):
+            code, body = get_json(path)
+            self.assertEqual(code, 200)
+            self.assertEqual(body["reasoning_effort"]["effort_position"], "end", path)
+        self.svc.effort_end = False
         self.svc.config_effort = "high"
         self.assertEqual(self.svc.reasoning_effort_info()["default_effort"], "xhigh")
         self.svc.config_effort = None

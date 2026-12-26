@@ -1458,12 +1458,14 @@ DiskMatch DiskConversationStore::best(const int32_t* prompt, size_t n) const {
 }
 
 bool DiskConversationStore::holds(const std::vector<int32_t>& ids,
-                                  const std::vector<int64_t>* required_checks) const {
+                                  const std::vector<int64_t>* required_checks,
+                                  bool durable_only) const {
     if (!open_.load(std::memory_order_acquire) || ids.empty()) return false;
     const uint64_t key = disk_prefix_key(ids.data(), ids.size(), opts_.identity);
     std::lock_guard<std::mutex> lk(mu_);
     for (const auto& e : entries_) {
         if (!e->mine || e->key != key || e->tokens != ids) continue;
+        if (durable_only && e->job != nullptr) continue;
         if (!required_checks || required_checks->empty()) return true;
         bool all_found = true;
         for (int64_t cp : *required_checks) {
@@ -2171,17 +2173,17 @@ bool DiskConversationStore::takes(uint64_t bytes, uint64_t queue_cap) const {
     return open_.load(std::memory_order_acquire) && disk_queue_takes(queued_bytes(), bytes, queue_cap);
 }
 
-bool DiskConversationStore::fits(uint64_t bytes, uint64_t queue_cap) const {
-    if (!open_.load(std::memory_order_acquire) || !within_budget(bytes) || !within_queue(bytes, queue_cap)) {
+bool DiskConversationStore::fits(uint64_t disk_bytes, uint64_t ram_bytes, uint64_t queue_cap) const {
+    if (!open_.load(std::memory_order_acquire) || !within_budget(disk_bytes) || !within_queue(ram_bytes, queue_cap)) {
         return false;
     }
     const uint64_t queued = queued_bytes();
     const uint64_t free_b = free_space_bytes();
     const uint64_t floor = opts_.space_floor_bytes;
-    const bool room = free_b >= floor && queued <= free_b - floor && bytes <= free_b - floor - queued;
+    const bool room = free_b >= floor && queued <= free_b - floor && disk_bytes <= free_b - floor - queued;
     if (!room && !full_said_.exchange(true)) {
         log_warn("%s has %.2f GiB free; skipping disk park (need %.2f GiB + %.2f GiB floor)", opts_.dir.c_str(),
-                 (double) free_b / 1073741824.0, (double) bytes / 1073741824.0, (double) floor / 1073741824.0);
+                 (double) free_b / 1073741824.0, (double) disk_bytes / 1073741824.0, (double) floor / 1073741824.0);
     } else if (room && full_said_.exchange(false)) {
         log_warn("%s has room again", opts_.dir.c_str());
     }
@@ -2189,15 +2191,14 @@ bool DiskConversationStore::fits(uint64_t bytes, uint64_t queue_cap) const {
 }
 
 bool DiskConversationStore::may_take(uint64_t bytes) const {
-    return open_.load(std::memory_order_acquire) && bytes <= opts_.budget_bytes &&
-           fits(bytes, std::numeric_limits<uint64_t>::max());
+    return fits(bytes, 0, std::numeric_limits<uint64_t>::max());
 }
 
 bool DiskConversationStore::put(DiskConversationSnapshot&& snap, uint64_t queue_cap) {
     if (!open_.load(std::memory_order_acquire) || !checkpoints_valid(snap)) return false;
     const uint64_t est_bytes = snap.estimated_bytes();
     const uint64_t ram_bytes = snap.resident_ram_bytes();
-    if (!fits(est_bytes, queue_cap)) return false;
+    if (!fits(est_bytes, ram_bytes, queue_cap)) return false;
 
     const uint64_t key = disk_prefix_key(snap.tokens.data(), snap.tokens.size(), opts_.identity);
     const std::string name = conv_name(opts_.identity, key);

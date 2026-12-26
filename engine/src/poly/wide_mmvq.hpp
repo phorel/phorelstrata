@@ -1,5 +1,6 @@
 // src/poly/wide_mmvq.hpp - Zero-spill 8-block cp.async.ca Q8_0 MMA (4a0b1317), fast unmasked K-quant MMA
-// (ncols=3..8), and wide (ncols > 8) exact masked-MMA MMVQ kernels for Q8_0, Q6_K, Q5_K, and Q4_K (48ccd3a5).
+// (ncols=3..8, opt-in NTILES=2/4 via STRATA_POLY_WIDE_FAST_N32=1, opt-in 1-pass NTILES=8 64-col via
+// STRATA_POLY_WIDE_FAST_N64=1), and wide (ncols > 8) exact masked-MMA MMVQ kernels for Q8_0, Q6_K, Q5_K, and Q4_K (48ccd3a5).
 // Default ON on CUDA SM80+ (set STRATA_POLY_WIDE_MMA=0 to roll back to stock native_mmvq).
 //
 // Works on CUDA SM80+ (Ada sm_89 and Blackwell sm_120+); cleanly no-ops on < sm_80, HIP, Metal, and SYCL.
@@ -7,8 +8,12 @@
 // CUDA Graph capture (satisfies Blackwell sm_120 1 KiB reserved SMEM rule).
 #pragma once
 
+#include "cuda_hw_topo.hpp"
+
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 namespace strata::poly::wide_mmvq {
 
@@ -17,6 +22,51 @@ bool enabled() noexcept;
 
 /// Test override: -1 = read env, 0 = force OFF, 1 = force ON.
 void set_override(int mode) noexcept;
+
+/// True when STRATA_POLY_WIDE_FAST_N32=1 is set on CUDA (or overridden via set_fast_wide_override for tests).
+/// Enables wide-M fast unmasked tiled K-quant MMA (NTILES=2/4) for ncols > 8 (default OFF).
+bool fast_wide_enabled() noexcept;
+
+/// Test override for STRATA_POLY_WIDE_FAST_N32: -1 = read env (default OFF), 0 = force OFF, 1 = force ON.
+void set_fast_wide_override(int mode) noexcept;
+
+#if defined(STRATA_USE_HIP) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__) || defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+inline bool wide_fast_n64_enabled() noexcept { return false; }
+inline void wide_fast_n64_override(int) noexcept {}
+#else
+namespace detail {
+inline std::atomic<int>& wide_fast_n64_override_ref() noexcept {
+    static std::atomic<int> ov{-1};
+    return ov;
+}
+}  // namespace detail
+
+/// True when STRATA_POLY_WIDE_FAST_N64 is set to a truthy value (non-empty and not "0") on CUDA,
+/// or auto-promoted by the active CUDA tier default when unset/empty (or overridden via
+/// wide_fast_n64_override for tests). Enables 1-pass 64-col K-quant MMA (NTILES=8),
+/// 1-pass 16-col indexed draft head (NTILES=2), and 64-row MTP d_proj_ in draft_rows_of().
+inline bool wide_fast_n64_enabled() noexcept {
+    const int ov = detail::wide_fast_n64_override_ref().load(std::memory_order_relaxed);
+    if (ov >= 0) return ov != 0;
+    const char* v = std::getenv("STRATA_POLY_WIDE_FAST_N64");
+    if (v != nullptr && *v != '\0') return v[0] != '0';
+#if !defined(STRATA_HIP_GFX906)
+    return cuda_detail::active_cuda_tier_defaults().wide_fast_n64;
+#else
+    return false;
+#endif
+}
+
+/// Test override for STRATA_POLY_WIDE_FAST_N64: -1 = read env (default OFF), 0 = force OFF, 1 = force ON.
+inline void wide_fast_n64_override(int mode) noexcept {
+    detail::wide_fast_n64_override_ref().store(mode, std::memory_order_relaxed);
+}
+#endif
+
+/// True iff `ggml_type` is supported by wide_mmvq's wide MMA kernels: Q8_0 (8), Q4_K (12), Q5_K (13), Q6_K (14).
+constexpr bool type_supported(int ggml_type) noexcept {
+    return ggml_type == 8 || ggml_type == 12 || ggml_type == 13 || ggml_type == 14;
+}
 
 /// True when the active CUDA GPU is SM80+ and has wide masked-MMA kernels compiled for SM80+.
 bool device_supported() noexcept;
