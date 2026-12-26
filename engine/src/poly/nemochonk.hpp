@@ -184,6 +184,7 @@ private:
         size_t len = 0;
     };
     std::vector<HostLockedSpan> host_cache_locked_spans_;
+    int64_t lock_mib_ = 0;   ///< --ram-experts-mib: the cold experts to lock in RAM, 0 = none
 
     Dev hc_head_read_;
     std::vector<Block> blocks_;
@@ -283,12 +284,13 @@ private:
     size_t gqa_stage_lent_bytes_ = 0, gqa_stage_static_bytes_ = 0;
     void* gqa_copy_st_ = nullptr;
     void* gqa_copy_bounce_ = nullptr;   ///< two pinned slots for staging heap-source streamed experts
-    void* gqa_copy_ev_[2] = {nullptr, nullptr};
+    static constexpr int kCopyThreads = 4;   // of the streamed experts, two bounce buffers each
+    void* gqa_copy_ev_[2 * kCopyThreads] = {};
     size_t gqa_stage_slots_ = 0, gqa_slot_stride_ = 0;
     int stage_layer_ = -1, stage_epoch_ = 0;
     std::vector<int> stage_slot_exp_, stage_slot_epoch_;
     bool stream_on_ = true;
-    int stream_min_uses_ = 16;
+    int stream_min_uses_ = 16;   // 4 on a card of 10 GiB or less
     std::vector<int> s_counts_, s_off_, s_cursor_, s_slot_, s_cpu_counts_;
     std::vector<int32_t> s_all_exp_, s_all_tok_, s_grouped_tok_;
     std::vector<float> s_all_wf_, s_grouped_w_;

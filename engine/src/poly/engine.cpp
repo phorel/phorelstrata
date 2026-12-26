@@ -11246,8 +11246,12 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     const bool gemma4 = name == "gemma4";
     if ((!o.attn_requant.empty() || o.loop_bf16) && !inkling)
         throw std::runtime_error("--attn-requant and --loop-bf16 are Inkling 2's; this is a '" + name + "' model");
-    if (o.prompt_int8 >= 0 && !inkling && !gemma4 && !qwen4)
-        throw std::runtime_error("--prompt-int8 / --no-prompt-int8 are supported for Inkling 2, Gemma 4 and Qwen4 models; this is a '" + name + "' model");
+    if (o.prompt_int8 >= 0 && !inkling && !gemma4 && !qwen4 && !nemochonk)
+        throw std::runtime_error("--prompt-int8 / --no-prompt-int8 are supported for Inkling 2, Gemma 4, Qwen4 and NemoChonk models; this is a '" + name + "' model");
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    // Without the int8 products NemoChonk's prompts go to the CPU whole, the experts in VRAM too.
+    if (nemochonk && o.prompt_int8 < 0) o.prompt_int8 = 1;
+#endif
     if ((o.loopcd_hidden != 0.f || o.loopcd_set) && !inkling && !(qwen4 && !o.loop_adapter.empty()))
         throw std::runtime_error("--loopcd-hidden requires Inkling 2 or Qwen4 with --loop-adapter; this is a '" + name + "' model");
     if (!std::isfinite(o.loopcd_hidden) || o.loopcd_hidden < 0.f || o.loopcd_hidden > 1.f)
@@ -20254,7 +20258,9 @@ void Engine::load(const Options& o) {
 #if defined(__linux__)
     // The token table in RAM, where there is room: a row's first use read the SSD on the thread that launches the
     // card's work, a page at a time.  With the drive held to 50 reads a second Qwen4 wrote 80 tokens/s where 108.
-    if (const size_t bytes = (size_t) n_vocab_ * tok_row_; !tok_copy_ && ram_available() > bytes + (size_t(4) << 30)) {
+    // Not a table of a GiB or more (NemoChonk's BF16 one): its experts need that RAM more.
+    if (const size_t bytes = (size_t) n_vocab_ * tok_row_;
+        !tok_copy_ && bytes < (size_t(1) << 30) && ram_available() > bytes + (size_t(4) << 30)) {
         tok_copy_.reset(new uint8_t[bytes]);
         if (read_file(tok_copy_.get(), tok_embd_, bytes)) {
             (void) mlock(tok_copy_.get(), bytes);
@@ -30663,6 +30669,9 @@ void Engine::build_mirror() {
         return;
     }
 #endif
+    // NemoChonk reads its experts from the mapped file alone: a pinned copy would only take RAM from it
+    const MetaValue* arch = gg_->get("general.architecture");
+    if (arch && arch->s == "nemochonk") return;
     const char* asked = std::getenv("STRATA_POLY_MIRROR");
     const bool asked_set = (asked && *asked);
     const bool mirror_off =

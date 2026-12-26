@@ -342,6 +342,12 @@ void Nemochonk::load_geometry() {
         const char* v = std::getenv("STRATA_NEMO_ROUTE_GPU");
         return !(v && v[0] == '0');
     }();
+#if defined(__linux__) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    // The CPU and the prompt's copies read the mapped file, never the engine's RAM pool: --ram-experts-mib locks that
+    // many MiB of the mapping instead.
+    if (opt_.ram_experts_mib > 0) lock_mib_ = opt_.ram_experts_mib;
+    opt_.ram_experts_mib = -1;
+#endif
     if (host_cache_requested()) {
         // The host tier serves the cold experts itself: keep the engine's mapped-file read-ahead from putting
         // those same weights through the page cache (and the disk) again.  On Linux, VRAM experts' source pages are
@@ -352,7 +358,7 @@ void Nemochonk::load_geometry() {
 #if defined(_WIN32)
         if (hs && hs[0] == '0') opt_.expert_swaps = 0;
 #else
-        if (!hs || hs[0] != '1') opt_.expert_swaps = 0;
+        if (lock_mib_ == 0 && (!hs || hs[0] != '1')) opt_.expert_swaps = 0;
 #endif
     }
 #endif
@@ -482,13 +488,15 @@ void Nemochonk::on_loaded() {
 bool Nemochonk::host_cache_requested() const {
     const char* v = std::getenv("STRATA_NEMO_HOST_CACHE_MB");
     if (!v || !*v) v = std::getenv("NC_HOST_CACHE_MIB");   // PR #909's name, as an alias
-    return v && *v && std::strcmp(v, "0") != 0;
+    return v && *v ? std::strcmp(v, "0") != 0 : lock_mib_ > 0;
 }
 
 void Nemochonk::init_host_cache() {
     if (!host_cache_requested()) return;
     const char* v = std::getenv("STRATA_NEMO_HOST_CACHE_MB");
     if (!v || !*v) v = std::getenv("NC_HOST_CACHE_MIB");
+    const std::string mib = std::to_string(lock_mib_);
+    if ((!v || !*v) && lock_mib_ > 0) v = mib.c_str();
     const bool auto_mode = !v || !*v || std::strcmp(v, "auto") == 0 || std::strcmp(v, "prefetch") == 0 || std::atoll(v) < 0;
     const uint64_t asked = auto_mode ? SIZE_MAX : (uint64_t) std::atoll(v) << 20;
     const size_t ne = (size_t) n_expert_;
@@ -655,9 +663,8 @@ void Nemochonk::init_host_cache() {
     size_t avail = 0;
     if (const auto a = effective_host_avail_bytes()) avail = (size_t) *a;
     else avail = host_ram_available();
-    const size_t total_ram = (size_t) host_ram_total();
-    const size_t base_used = total_ram > avail ? total_ram - avail : 0;
-    const size_t headroom = base_used + (size_t(8) << 30);
+    // `avail` already leaves out what is in use: auto keeps 8 GiB of it free, a number of MiB asked for at least 3.
+    const size_t headroom = size_t(auto_mode ? 8 : 3) << 30;
     const size_t cap = avail > headroom ? avail - headroom : 0;
     const size_t budget = auto_mode ? (size_t) std::min<uint64_t>(cold_bytes, cap)
                                     : (size_t) std::min<uint64_t>(asked, cap);
@@ -723,7 +730,7 @@ void Nemochonk::init_host_cache() {
     host_cache_experts_ = locked;
     host_cache_bytes_ = locked_bytes;
     const char* swap_env = std::getenv("STRATA_NEMO_HOST_CACHE_SWAPS");
-    const bool keep_swaps = swap_env && swap_env[0] == '1';
+    const bool keep_swaps = swap_env ? swap_env[0] == '1' : lock_mib_ > 0;
     std::vector<uint8_t> locked_mask(n_layers * ne, 0);
     for (size_t i = 0; i < locked; ++i) locked_mask[(size_t) chosen[i].il * ne + (size_t) chosen[i].e] = 1;
     // Drop mapped pages the prompt does not read: the dense weights and, unless swaps keep their source in RAM,
@@ -1025,7 +1032,8 @@ void Nemochonk::alloc_caches() {
                 if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
                     if (total_b <= (size_t(10) << 30)) {
                         static_stage_mb = 64;
-                        lent_stage_mb = 512;
+                        lent_stage_mb = 900;   // a whole layer's experts at 2 bits
+                        if (!(smu && *smu)) stream_min_uses_ = 4;
                     } else if (total_b <= (size_t(18) << 30)) {
                         static_stage_mb = 128;
                         lent_stage_mb = 512;
@@ -1053,12 +1061,10 @@ void Nemochonk::alloc_caches() {
                     cudaStream_t copy = nullptr;
                     try {
                         ck(cudaStreamCreateWithFlags(&copy, cudaStreamNonBlocking), "nemochonk copy stream");
-                        gqa_copy_bounce_ = hmalloc(2 * stride, "nemochonk copy bounce");
-                        std::memset(gqa_copy_bounce_, 0, 2 * stride);
-                        ck(cudaEventCreateWithFlags((cudaEvent_t*) &gqa_copy_ev_[0], cudaEventDisableTiming),
-                           "nemochonk copy ev0");
-                        ck(cudaEventCreateWithFlags((cudaEvent_t*) &gqa_copy_ev_[1], cudaEventDisableTiming),
-                           "nemochonk copy ev1");
+                        gqa_copy_bounce_ = hmalloc(2 * kCopyThreads * stride, "nemochonk copy bounce");
+                        std::memset(gqa_copy_bounce_, 0, 2 * kCopyThreads * stride);
+                        for (void*& ev : gqa_copy_ev_)
+                            ck(cudaEventCreateWithFlags((cudaEvent_t*) &ev, cudaEventDisableTiming), "nemochonk copy ev");
                         gqa_slot_stride_ = stride;
                         gqa_copy_st_ = (void*) copy;
                         gqa_stage_static_bytes_ = slots_static * stride;
@@ -1066,8 +1072,8 @@ void Nemochonk::alloc_caches() {
                         // Actual backing lives inside Engine::prompt_map_ (lent back to the expert cache during
                         // decode on VMM CUDA GPUs; statically allocated inside Engine::alloc() otherwise).
                     } catch (const std::exception& e) {
-                        if (gqa_copy_ev_[0]) { (void) cudaEventDestroy((cudaEvent_t) gqa_copy_ev_[0]); gqa_copy_ev_[0] = nullptr; }
-                        if (gqa_copy_ev_[1]) { (void) cudaEventDestroy((cudaEvent_t) gqa_copy_ev_[1]); gqa_copy_ev_[1] = nullptr; }
+                        for (void*& ev : gqa_copy_ev_)
+                            if (ev) { (void) cudaEventDestroy((cudaEvent_t) ev); ev = nullptr; }
                         if (gqa_copy_bounce_) { hfree(gqa_copy_bounce_); gqa_copy_bounce_ = nullptr; }
                         if (copy) (void) cudaStreamDestroy(copy);
                         gqa_stage_ = nullptr;
@@ -1112,8 +1118,8 @@ Nemochonk::~Nemochonk() {
     basinkvs_.clear();
     basin_store_.reset();
     if (moe_ev_) cudaEventDestroy((cudaEvent_t) moe_ev_);
-    if (gqa_copy_ev_[0]) cudaEventDestroy((cudaEvent_t) gqa_copy_ev_[0]);
-    if (gqa_copy_ev_[1]) cudaEventDestroy((cudaEvent_t) gqa_copy_ev_[1]);
+    for (void* ev : gqa_copy_ev_)
+        if (ev) cudaEventDestroy((cudaEvent_t) ev);
     if (h_dec_log_) hfree(h_dec_log_);
     if (h_dec_cpu_) hfree(h_dec_cpu_);
     if (h_prompt_in_) hfree(h_prompt_in_);
@@ -1473,6 +1479,7 @@ void Nemochonk::load_card_rows(const uint8_t* src, int64_t from, int64_t count, 
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     if (!has_attn_ || n == 0) return;
+    cover(first + n);
     ck(cudaStreamSynchronize(cs(st_)), "load rows");
     if (basinkv_on()) {
         BasinKvPool* pool = basinkv_cur();
@@ -2931,44 +2938,46 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
         if (!copy_list.empty()) {
             const int copy_dev = device_;
             copy_thr = std::thread([&, copy_dev]() {
-                cudaError_t err = cudaSetDevice(copy_dev);
-                if (err != cudaSuccess) {
-                    copy_err = err;
-                    return;
-                }
                 const cudaStream_t cst = cs(gqa_copy_st_);
-                const bool use_bounce = gqa_copy_bounce_ && gqa_copy_ev_[0] && gqa_copy_ev_[1];
-                for (size_t ci = 0; ci < copy_list.size(); ++ci) {
-                    const auto& cp = copy_list[ci];
-                    const int e = cp.second;
-                    const uint8_t* src_up = L.exp_gate + (size_t) e * L.gu_stride;
-                    const uint8_t* src_dn = L.exp_down + (size_t) e * L.d_bytes;
-                    uint8_t* dst = (uint8_t*) gqa_stage_ + (size_t) cp.first * gqa_slot_stride_;
-                    if (use_bounce) {
-                        const int buf = (int) (ci & 1u);
-                        if (ci >= 2) {
-                            err = cudaEventSynchronize((cudaEvent_t) gqa_copy_ev_[buf]);
-                            if (err != cudaSuccess) {
-                                copy_err = err;
-                                return;
-                            }
-                        }
-                        uint8_t* bdst = (uint8_t*) gqa_copy_bounce_ + (size_t) buf * gqa_slot_stride_;
-                        std::memcpy(bdst, src_up, L.gu_bytes);
-                        std::memcpy(bdst + L.gu2(), src_dn, L.d_bytes);
-                        err = cudaMemcpyAsync(dst, bdst, L.gu2() + L.d_bytes, cudaMemcpyHostToDevice, cst);
-                        if (err == cudaSuccess) err = cudaEventRecord((cudaEvent_t) gqa_copy_ev_[buf], cst);
-                    } else {
-                        err = cudaMemcpyAsync(dst, src_up, L.gu_bytes, cudaMemcpyHostToDevice, cst);
-                        if (err == cudaSuccess)
-                            err = cudaMemcpyAsync(dst + L.gu2(), src_dn, L.d_bytes, cudaMemcpyHostToDevice, cst);
-                    }
-                    if (err != cudaSuccess) {
-                        copy_err = err;
-                        return;
-                    }
+#if defined(__linux__)
+                // All of the layer's reads are asked for at once: experts that are not in RAM came in a page fault
+                // at a time, one after the other.
+                const auto want = [](const uint8_t* p, size_t bytes) {
+                    const uintptr_t pg = 4096, lo = (uintptr_t) p & ~(pg - 1);
+                    (void) ::madvise((void*) lo, (uintptr_t) p + bytes - lo, MADV_WILLNEED);
+                };
+                for (const auto& cp : copy_list) {
+                    want(L.exp_gate + (size_t) cp.second * L.gu_stride, L.gu_bytes);
+                    want(L.exp_down + (size_t) cp.second * L.d_bytes, L.d_bytes);
                 }
-                copy_err = cudaStreamSynchronize(cst);
+#endif
+                std::atomic<size_t> next{0};
+                std::atomic<int> failed{(int) cudaSuccess};
+                const auto run = [&](int t) {
+                    cudaError_t err = cudaSetDevice(copy_dev);
+                    for (size_t mine = 0; err == cudaSuccess && failed.load() == (int) cudaSuccess; ++mine) {
+                        const size_t ci = next.fetch_add(1);
+                        if (ci >= copy_list.size()) return;
+                        const size_t e = (size_t) copy_list[ci].second;
+                        const int buf = 2 * t + (int) (mine & 1u);
+                        const cudaEvent_t ev = (cudaEvent_t) gqa_copy_ev_[buf];
+                        if (mine >= 2 && (err = cudaEventSynchronize(ev)) != cudaSuccess) break;
+                        uint8_t* const b = (uint8_t*) gqa_copy_bounce_ + (size_t) buf * gqa_slot_stride_;
+                        std::memcpy(b, L.exp_gate + e * L.gu_stride, L.gu_bytes);
+                        std::memcpy(b + L.gu2(), L.exp_down + e * L.d_bytes, L.d_bytes);
+                        err = cudaMemcpyAsync((uint8_t*) gqa_stage_ + (size_t) copy_list[ci].first * gqa_slot_stride_, b,
+                                              L.gu2() + L.d_bytes, cudaMemcpyHostToDevice, cst);
+                        if (err == cudaSuccess) err = cudaEventRecord(ev, cst);
+                    }
+                    if (err != cudaSuccess) failed.store((int) err);
+                };
+                std::vector<std::jthread> more;
+                for (int t = 1; t < kCopyThreads && (size_t) t < copy_list.size(); ++t) more.emplace_back(run, t);
+                run(0);
+                more.clear();
+                copy_err = (cudaError_t) failed.load();
+                const cudaError_t done = cudaStreamSynchronize(cst);
+                if (copy_err == cudaSuccess) copy_err = done;
                 if (route_stats) copy_elapsed.store(nemo_now_ms() - copy_t0, std::memory_order_relaxed);
             });
         }
