@@ -7843,7 +7843,7 @@ void q4_gr_norm_quant(const float* r, const float* w_norm, float* xn, void* xq,
     if (xq && (n_embd % 32 != 0))
         throw std::invalid_argument("q4_gr_norm_quant: quantized path requires n_embd % 32 == 0");
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
-    if (xq && xn && n_embd == 2048 && gr_la_on()) {
+    if (xq && xn && n_embd == 2048 && gr_la_on() && !q4_cuda_gr_prefill_opt_enabled()) {
         q4_gr_norm_la_kernel<false><<<rows * hc, 256, 0, cs(stream)>>>(const_cast<float*>(r), nullptr, nullptr, w_norm, xn, (QB*) xq, hc, eps);
         launched("q4_gr_norm_la");
         return;
@@ -7914,7 +7914,7 @@ void q4_gr_write_norm_quant(float* r, const float* block_out, const float* prev_
     if (xq && (n_embd % 32 != 0))
         throw std::invalid_argument("q4_gr_write_norm_quant: quantized path requires n_embd % 32 == 0");
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
-    if (xq && xn && n_embd == 2048 && gr_la_on()) {
+    if (xq && xn && n_embd == 2048 && gr_la_on() && !q4_cuda_gr_prefill_opt_enabled()) {
         q4_gr_norm_la_kernel<true><<<rows * hc, 256, 0, cs(stream)>>>(r, block_out, prev_inject, w_norm, xn, (QB*) xq, hc, eps);
         launched("q4_gr_norm_la");
         return;
