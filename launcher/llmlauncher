@@ -2820,9 +2820,9 @@ class Model:
         if self.arch == "qwen35moe":
             vals["PS_TAIL_SKIP"] = "6"
         if self.arch == "nemochonk":
-            # With more RAM free the engine pins a copy of the experts that the CPU does not read, which pushes the
-            # file it does read out of RAM: 2.7 tok/s in place of 35-42 (32 GB, measured 2026-12-25).
-            vals.update(ENGINE="polystrata", PS_RAM_EXPERTS="15000", PS_THREADS="6")
+            # The engine locks this much of the file in RAM: 13500 leaves 3.7 GB of 32 free, 15500 left 2
+            # (measured 2026-12-26). Prompts read at 500-600 tok/s with a batch of 4096.
+            vals.update(ENGINE="polystrata", PS_RAM_EXPERTS="13500", PS_PROMPT_BATCH="4096", PS_THREADS="6")
             # Mistral's own sampling; PolyStrata applies no card on strata-poly here, so blank is greedy, and it loops
             vals.update(PS_TEMP="1.0", PS_TOP_P="1.0", PS_MIN_P="0.005")
         if self.arch in INKLING_ARCHS:
@@ -2943,7 +2943,13 @@ def detect_hardware(folder: Path) -> dict[str, str]:
         cores = {tuple(re.findall(r"^(?:physical id|core id)\s*:\s*(\d+)", block, re.M))
                  for block in Path("/proc/cpuinfo").read_text().split("\n\n") if "core id" in block}
         hw["cores"] = str(len(cores) or os.cpu_count() or "")
-    except (OSError, AttributeError):
+        fast = Path("/sys/devices/cpu_core/cpus")       # there on Intel CPUs with two kinds of cores
+        if fast.is_file():
+            cpus = [range(int(a), int(b or a) + 1) for a, _, b in
+                    (part.partition("-") for part in fast.read_text().strip().split(","))]
+            hw["cores"] = str(len({Path(f"/sys/devices/system/cpu/cpu{c}/topology/core_id").read_text()
+                                   for run in cpus for c in run}))
+    except (OSError, ValueError, AttributeError):
         pass
     if (disk := detect_disk(folder)) != "unknown":
         hw["disk"] = disk
@@ -2978,6 +2984,82 @@ def search_engines(stop: threading.Event, seconds: float = 30) -> dict[str, list
             if here.name == "engine-poly" and ("phorelstrata" in files or "strata-poly" in files):
                 add("phorelstrata", here.parent)
     return {key: sorted(hits, key=lambda p: -hits[p]) for key, hits in found.items()}
+
+
+# --- autofill ------------------------------------------------------------ #
+
+class Suggestion(NamedTuple):
+    key: str
+    value: str
+    why: str
+    measured: bool = False      # on an RTX 2060 SUPER 8 GB with 32 GB of RAM; anything else is an estimate
+
+
+def hw_number(hw: dict[str, str], key: str) -> float:
+    try:
+        return float(hw.get(key) or 0)
+    except ValueError:
+        return 0
+
+
+def autofill(model: Model, hw: dict[str, str]) -> tuple[list[Suggestion], list[str]]:
+    """Settings that depend on the PC, for this model, and what to warn about.
+    What a number is not known for is left alone."""
+    vram, ram, cores = (hw_number(hw, k) for k in ("vram", "ram", "cores"))
+    out: list[Suggestion] = []
+    warn: list[str] = []
+    if not vram or not ram:
+        return out, ["VRAM and RAM are not known: fill them in on the setup screen (F2 on the model list)"]
+    same_pc = vram == 8 and ram == 32 and hw.get("cuda") == "7.5"
+    have = installed_engines()
+    own = model.defaults()["ENGINE"]
+    fits = model.size + 1.2 <= vram
+    poly = bool(model.experts and "polystrata" in have and not model.prism and
+                (model.arch in POLY_ARCHS or model.is_qwen4 or poly_setup_config(model) is not None) and
+                (not fits or own == "polystrata"))
+    engine = "polystrata" if poly else own if own in have and own != "polystrata" else "llama.cpp"
+    if engine in have:
+        out.append(Suggestion("ENGINE", engine, "keeps the busiest experts in VRAM, the rest in RAM" if poly else
+                              "the whole model fits in VRAM" if fits else "runs this model here"))
+    if engine == "polystrata" and not poly_flash(model, model.defaults()):
+        context = 128000 if vram >= 12 else 96000 if vram >= 8 else 32000
+        out.append(Suggestion("CTX", str(context), f"for {vram:g} GB of VRAM"))
+        if cores:
+            out.append(Suggestion("PS_THREADS", f"{cores:g}", "one per CPU core",
+                                  same_pc and cores == 6 and model.arch == "nemochonk"))
+        if model.arch == "nemochonk":
+            out.append(Suggestion("PS_PROMPT_BATCH", "4096" if vram >= 8 else "2048", f"for {vram:g} GB of VRAM", same_pc))
+            if ram >= 24:
+                lock = min(13500 + (ram - 32) * 1024, model.size * 1024)
+                out.append(Suggestion("PS_RAM_EXPERTS", str(int(lock // 500 * 500)),
+                                      "leaves RAM for the desktop", same_pc))
+    elif engine == "llama.cpp":
+        if cores:
+            out.append(Suggestion("THREADS", f"{cores:g}", "one per CPU core"))
+        if fits:
+            out.append(Suggestion("NGL", "99", "every layer fits in VRAM"))
+            if model.experts:
+                out.append(Suggestion("NCPUMOE", "0", "every expert fits in VRAM"))
+            if model.size + 2.5 > vram:
+                out.append(Suggestion("CTX", "16000", "little VRAM is left beside the weights"))
+        elif model.blocks:
+            # Beside the layers: 1 GB for the desktop, 0.8 to compute in, 1.5 for the context.
+            room = max(0.0, vram - 3.3)
+            if model.experts:
+                on_card = int(max(0.0, room - 0.1 * model.size) / (0.9 * model.size / model.blocks))
+                out.append(Suggestion("NGL", "99", "attention stays in VRAM"))
+                out.append(Suggestion("NCPUMOE", str(max(0, model.blocks - on_card)), "the experts that do not fit in VRAM"))
+            else:
+                out.append(Suggestion("NGL", str(int(room / (model.size / model.blocks))), "the layers that fit in VRAM"))
+    keep = max(3, round(ram * 0.15))        # for the desktop
+    if ram - keep >= 4:
+        out.append(Suggestion("MEM_MAX", f"{ram - keep:g}G", f"leaves {keep} GB for the desktop"))
+        out.append(Suggestion("MEM_HIGH", f"{ram - keep - 1:g}G", "1 GB below MemoryMax"))
+    if model.size > vram + ram - 6:
+        slow = hw.get("disk") in ("hard disk", "sata ssd")
+        warn.append(f"the model is {model.size:.0f} GB, more than fits in VRAM and RAM together: parts are read from the "
+                    f"{'slow ' if slow else ''}drive while it answers" + (", expect a few words a minute" if hw.get("disk") == "hard disk" else ""))
+    return out, warn
 
 
 # --- small helpers ------------------------------------------------------ #
@@ -4776,7 +4858,7 @@ class SetupScreen(Screen):
     ]
     HARDWARE = [("gpu", "graphics card", "name, for example RTX 2060 SUPER"), ("vram", "VRAM", "GB"),
                 ("cuda", "CUDA level", "7.5 for RTX 20, 8.6 for RTX 30, 8.9 for RTX 40; blank if not NVIDIA"),
-                ("ram", "RAM", "GB"), ("cores", "CPU cores", "physical cores, not threads")]
+                ("ram", "RAM", "GB"), ("cores", "CPU cores", "physical cores, not threads; only the fast ones if there are two kinds")]
 
     def __init__(self) -> None:
         super().__init__()
@@ -4887,11 +4969,61 @@ class SetupScreen(Screen):
         self.app.pop_screen()
 
 
+class AutofillScreen(ModalScreen[dict | None]):
+    """The settings autofill would change, each one to take or leave."""
+
+    BINDINGS = [
+        Binding("enter,y", "apply", "Apply", priority=True),
+        Binding("space", "toggle", "Take or leave", priority=True),
+        Binding("escape,n", "cancel", "Cancel"),
+    ]
+
+    def __init__(self, changes: list[tuple[Suggestion, str]], warnings: list[str], hw: dict[str, str]) -> None:
+        super().__init__()
+        self.changes, self.warnings, self.hw = changes, warnings, hw
+        self.taken = [True] * len(changes)
+
+    def compose(self) -> ComposeResult:
+        hw = self.hw
+        pc = ", ".join(t for t in (hw.get("gpu", ""), f"{hw['vram']} GB VRAM" if hw.get("vram") else "",
+                                   f"{hw['ram']} GB RAM" if hw.get("ram") else "",
+                                   f"{hw['cores']} cores" if hw.get("cores") else "") if t)
+        with Vertical(id="autofill"):
+            yield Static(f"Fill in settings for this PC?  {pc}", markup=False)
+            for text in self.warnings:
+                yield Static(f"Warning: {text}", classes="warn", markup=False)
+            yield DataTable(id="fill", cursor_type="row")
+            yield Static("Enter applies the ticked rows, Space ticks or unticks, Esc changes nothing\n"
+                         "measured: tested on an RTX 2060 SUPER with 32 GB RAM; estimate: worked out, not tested",
+                         id="confirm_keys", markup=False)
+
+    def on_mount(self) -> None:
+        t = self.query_one("#fill", DataTable)
+        t.add_columns(" ", "setting", "now", "new", "basis", "why")
+        for i, (sug, now) in enumerate(self.changes):
+            t.add_row("✓", BY_KEY[sug.key].label, SHOWN.get(now, now) or "blank", SHOWN.get(sug.value, sug.value),
+                      "measured" if sug.measured else "estimate", sug.why, key=str(i))
+        t.focus()
+
+    def action_toggle(self) -> None:
+        t = self.query_one("#fill", DataTable)
+        i = t.cursor_row
+        self.taken[i] = not self.taken[i]
+        t.update_cell_at((i, 0), "✓" if self.taken[i] else "·")
+
+    def action_apply(self) -> None:
+        self.dismiss({sug.key: sug.value for (sug, _), on in zip(self.changes, self.taken) if on})
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class SettingsScreen(Screen):
     BINDINGS = [
         Binding("f5", "launch", "Launch"),
         Binding("ctrl+l", "launch", "Launch", show=False),
         Binding("ctrl+r", "reset", "Reset to defaults"),
+        Binding("f6", "autofill", "Autofill"),
         Binding("ctrl+b", "bench", "Measure t/s"),
         Binding("ctrl+k", "calibrate", "Calibrate"),
         Binding("escape", "back", "Back"),
@@ -5008,6 +5140,9 @@ class SettingsScreen(Screen):
             if w.id not in ("f_NAME", "f_GROUP", "f_NOTE"):
                 w.focus()
                 break
+        if not self.model.conf.exists() and self.model.name not in self.app.offered:
+            self.app.offered.add(self.model.name)
+            self.call_after_refresh(self.action_autofill, True)
 
     def enum_options(self, key: str) -> list[str] | None:
         """The values a cycled row offers for this model."""
@@ -5277,8 +5412,28 @@ Source the file records: {m.url or "none"}""")
                 self.model.save(self.values, launched=False)
         self.app.pop_screen()
 
-    def action_reset(self) -> None:
-        for key, value in self.model.defaults().items():
+    def action_autofill(self, first: bool = False) -> None:
+        """Offer the settings that suit this PC; first: unasked, on a model without saved settings."""
+        self.collect_fields()
+        hw = detect_hardware(MODEL_DIR) | {k: v for k, v in load_setup()["hardware"].items() if v}
+        found, warnings = autofill(self.model, hw)
+        changes = [(sug, self.values[sug.key]) for sug in found if sug.value != self.values[sug.key]]
+        if not changes:
+            if warnings or not first:
+                self.notify("; ".join(warnings) or "these settings already suit this PC",
+                            severity="warning" if warnings else "information")
+            return
+
+        def done(chosen: dict[str, str] | None) -> None:
+            if chosen:
+                self.fill(chosen)
+                self.notify(f"filled in {len(chosen)} setting{'' if len(chosen) == 1 else 's'}, "
+                            "saved when you launch or go back")
+
+        self.app.push_screen(AutofillScreen(changes, warnings, hw), done)
+
+    def fill(self, values: dict[str, str]) -> None:
+        for key, value in values.items():
             self.values[key] = value
             try:
                 self.query_one(f"#f_{key}").value = value
@@ -5286,6 +5441,9 @@ Source the file records: {m.url or "none"}""")
                 pass
         self.resolve_second()
         self.refresh_rows()
+
+    def action_reset(self) -> None:
+        self.fill(self.model.defaults())
         self.notify("reset to defaults — saved when you launch or go back")
 
     # --- validation and launch --- #
@@ -5615,7 +5773,10 @@ class LlamaLauncher(App):
     #f_NAME, #f_GROUP, #f_NOTE { width: 46; }
     #find { border: none; height: 1; padding: 0 1; background: $boost; }
     #picker { width: 90%; height: 80%; background: $surface; border: round $accent; }
-    ConfirmScreen { align: center middle; }
+    ConfirmScreen, AutofillScreen { align: center middle; }
+    #autofill { width: 90%; max-width: 124; height: auto; max-height: 90%; padding: 1 2; background: $surface; border: round $accent; }
+    #autofill DataTable { height: auto; max-height: 16; margin-top: 1; }
+    #autofill .warn { color: $warning; }
     #confirm { width: auto; max-width: 90%; height: auto; padding: 1 2; background: $surface; border: round $error; }
     #confirm Static { width: auto; }
     #confirm_keys { color: $text-muted; margin-top: 1; }
@@ -5639,6 +5800,7 @@ class LlamaLauncher(App):
         self.notes = load_notes()
         self.bench = load_bench()
         self.copied: tuple[Model, dict[str, str]] | None = None  # ctrl+c on the list
+        self.offered: set[str] = set()  # models autofill was offered for since the start
         self.labels = load_labels()
         self.sort = load_sort()
         self.reorder()

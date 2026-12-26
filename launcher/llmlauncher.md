@@ -55,8 +55,14 @@ shard's), so a file made here shows when it was made.
 itself when no engine or no model is found. `F3` searches the home folder, `/opt` and `PATH` for PhorelStrata, llama.cpp
 and RustingStrata; it fills blank rows and lists other copies under them. `F4` reads the graphics card, VRAM, RAM, CPU
 cores and the kind of drive the models are on, from `nvidia-smi`, `/proc` and `/sys`. `F5` saves to
-`~/.config/llama-launch/setup.json`. Only engines that are there are offered on the settings screen. The hardware is
-saved but does not change any setting yet.
+`~/.config/llama-launch/setup.json`. Only engines that are there are offered on the settings screen.
+
+**Autofill** (`F6` on the settings screen) suggests the settings that depend on the PC: engine, context, CPU threads,
+GPU and CPU layers, memory limits, and for NemoChonk the prompt batch and the RAM held for experts. It is offered once
+by itself for a model without saved settings, and can be repeated at any time. It lists each change with the old value
+and the reason; `Space` unticks a row, `Enter` applies the rest, `Esc` changes nothing. Values come from the setup
+screen, and from detection where a field there is blank. "measured" means tested on an RTX 2060 SUPER with 32 GB of
+RAM; everything else is an estimate. Settings it does not list are left as they are.
 
 **File picker** (`Enter` on the projector, draft and n-gram table rows) browses
 folders: `Enter` opens a folder or chooses a file, `../` or `Backspace` goes up,
