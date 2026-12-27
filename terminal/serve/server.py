@@ -14989,12 +14989,13 @@ class Service:
             ban_ids = self.tok.encode("<|content_invoke_tool_json|>", parse_special=True)
             gban = str(ban_ids[0]) if len(ban_ids) == 1 else None
             return str(ct_ids[0]), gban
-        if parser.state not in ("reasoning", "rcall") and not getattr(parser, "opening", False):
+        opening = getattr(parser, "opening", False) or (self.call_format == "mistral" and parser.fresh)
+        if parser.state not in ("reasoning", "rcall") and not opening:
             return None, None
         end_ids = self.tok.encode(parser.think_end, parse_special=True)
         if len(end_ids) != 1:
             return "UNSUPPORTED"
-        if getattr(parser, "opening", False):
+        if opening:
             open_ids = self.tok.encode(parser.think_open, parse_special=True)
             if len(open_ids) != 1:
                 return "UNSUPPORTED"

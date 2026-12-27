@@ -5002,6 +5002,7 @@ class MistralOutputParser(OutputParser):
         self.call_format = "mistral"
         self.think_open, self.think_end = MISTRAL_THINK_OPEN, MISTRAL_THINK_END
         self.opening = False
+        self.fresh = True          # nothing read yet: the reply may still open with [THINK]
         self._mode = "content"
 
     @property
@@ -5021,6 +5022,7 @@ class MistralOutputParser(OutputParser):
 
     def feed(self, delta: str) -> list[Event]:
         if delta:
+            self.fresh = False
             self.buf += delta
         return self._read(False)
 
