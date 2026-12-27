@@ -26,8 +26,10 @@ constexpr int kRowsChunk = 4096;   // rows of the activations that are live at o
 
 struct Mat {                     // a weight matrix [rows = out][cols = in]
     std::vector<uint16_t> pk;    // BF16 / F16 matrices as 16-bit panels [ceil(rows / NR)][cols][NR] (the rows past `rows` zero), made at load; the stored copy is not kept
-    std::vector<float> f32;      // anything else (F32, Q8_0 expanded)
-    int kind = 0;                // 0 float32, 1 BF16, 2 F16
+    std::vector<int8_t> q8;      // Q8_0 matrices as 8-bit panels in pk's order: expanded to float32 at load they took four times the file's size
+    std::vector<float> q8_d;     // and their scales [ceil(rows / NR)][cols / 32][NR]
+    std::vector<float> f32;      // anything else (F32, Q4 and Q5 expanded)
+    int kind = 0;                // 0 float32, 1 BF16, 2 F16, 3 Q8_0
     int rows = 0, cols = 0;
     const void* data() const { return f32.data(); }       // kind 0 only (the 16-bit matrices live in pk)
 };
@@ -120,9 +122,45 @@ struct VitCpu::Impl {
             }
             return true;
         }
+        if (!use_accel && t->type == GT_Q8_0 && m.cols % 32 == 0) {
+            m.kind = 3;
+            std::vector<unsigned char> raw((size_t) t->nbytes);
+            if (!gg.read_raw(*t, raw.data(), err)) return false;
+            const int NR = ops->NR, blocks = m.cols / 32;
+            const size_t ptiles = ((size_t) m.rows + NR - 1) / NR;
+            m.q8.assign(ptiles * (size_t) m.cols * NR, 0);
+            m.q8_d.assign(ptiles * (size_t) blocks * NR, 0.0f);
+            for (int r = 0; r < m.rows; ++r) {
+                int8_t* dst = &m.q8[(size_t) (r / NR) * m.cols * NR + (size_t) (r % NR)];
+                float* d = &m.q8_d[(size_t) (r / NR) * blocks * NR + (size_t) (r % NR)];
+                for (int b = 0; b < blocks; ++b) {
+                    const unsigned char* blk = &raw[((size_t) r * blocks + b) * 34];
+                    uint16_t h;
+                    std::memcpy(&h, blk, 2);
+                    d[(size_t) b * NR] = gguf_f16_to_f32(h);
+                    for (int j = 0; j < 32; ++j) dst[(size_t) (b * 32 + j) * NR] = (int8_t) blk[2 + j];
+                }
+            }
+            return true;
+        }
         m.kind = 0;
         m.f32.resize(n);
         return gg.read_f32(*t, m.f32.data(), err);
+    }
+
+    // the float32 values [kc][NR] of `tv` rows of w, from row tile * NR and column k0 (a multiple of kKC) on
+    void pack_tile(const Mat& w, int tile, int tv, int k0, int kc, float* buf) const {
+        const int NR = ops->NR;
+        const size_t at = ((size_t) tile * w.cols + (size_t) k0) * NR;
+        if (w.kind == 0) ops->pack_w(w.data(), 0, (size_t) w.cols, tile * NR, tv, k0, kc, buf);
+        else if (w.kind != 3) ops->conv(&w.pk[at], w.kind, (size_t) kc * NR, buf);
+        else
+            for (int k = 0; k < kc; ++k) {
+                const int8_t* q = &w.q8[at + (size_t) k * NR];
+                const float* d = &w.q8_d[((size_t) tile * (w.cols / 32) + (size_t) ((k0 + k) / 32)) * NR];
+                float* y = buf + (size_t) k * NR;
+                for (int r = 0; r < NR; ++r) y[r] = d[r] * (float) q[r];
+            }
     }
 
     template <class F>
@@ -180,8 +218,7 @@ struct VitCpu::Impl {
                     for (int t = 0; t < 2; ++t) {
                         const int tv = std::max(0, std::min(NR, nv - t * NR));
                         if (tv <= 0) continue;
-                        if (w.kind == 0) ops->pack_w(w.data(), 0, (size_t) K, n0 + t * NR, tv, k0, kc, buf + (size_t) t * kKC * NR);
-                        else ops->conv(&w.pk[((size_t) (p * 2 + t) * K + (size_t) k0) * NR], w.kind, (size_t) kc * NR, buf + (size_t) t * kKC * NR);
+                        pack_tile(w, p * 2 + t, tv, k0, kc, buf + (size_t) t * kKC * NR);
                     }
                     for (int t = 0; t < 2; ++t) {
                         const int tv = std::max(0, std::min(NR, nv - t * NR));
@@ -214,8 +251,7 @@ struct VitCpu::Impl {
                     for (int t = 0; t < 2; ++t) {
                         const int tv = std::max(0, std::min(NR, nv - t * NR));
                         if (tv <= 0) continue;
-                        if (w.kind == 0) ops->pack_w(w.data(), 0, (size_t) K, n0 + t * NR, tv, k0, kc, pbuf + (size_t) t * kKC * NR);
-                        else ops->conv(&w.pk[((size_t) (p * 2 + t) * K + (size_t) k0) * NR], w.kind, (size_t) kc * NR, pbuf + (size_t) t * kKC * NR);
+                        pack_tile(w, p * 2 + t, tv, k0, kc, pbuf + (size_t) t * kKC * NR);
                     }
                 });
                 team->run(npan * mslabs, [&](int task, int) {
@@ -239,8 +275,7 @@ struct VitCpu::Impl {
                     for (int t = 0; t < 2; ++t) {
                         const int tv = std::max(0, std::min(NR, nv - t * NR));
                         if (tv <= 0) continue;
-                        if (w.kind == 0) ops->pack_w(w.data(), 0, (size_t) K, n0 + t * NR, tv, k0, kc, buf + (size_t) t * kKC * NR);
-                        else ops->conv(&w.pk[((size_t) (p * 2 + t) * K + (size_t) k0) * NR], w.kind, (size_t) kc * NR, buf + (size_t) t * kKC * NR);
+                        pack_tile(w, p * 2 + t, tv, k0, kc, buf + (size_t) t * kKC * NR);
                     }
                     for (int t = 0; t < 2; ++t) {
                         const int tv = std::max(0, std::min(NR, nv - t * NR));
