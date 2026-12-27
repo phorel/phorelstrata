@@ -2756,6 +2756,11 @@ protected:
     bool up_busy() const;   ///< up_ has uploads ahead still to copy (up_last_)
     void mind_memory();
     void follow(int written);
+    /// Whether a cached expert may leave VRAM now.  A family that keeps no copy in RAM of what VRAM holds answers no
+    /// until it has read the expert back, and follow() asks for the trade again at a later call.
+    virtual bool may_leave_vram(int il, int e) { (void) il; (void) e; return true; }
+    /// An expert was given to the upload thread, which reads it from the mapped file.
+    virtual void on_upload_asked(int il, int e) { (void) il; (void) e; }
     void follow_loop();
     void embed(int32_t token, float* dst) const;
     void dbg(const char* name, int il, const float* dev, int n);

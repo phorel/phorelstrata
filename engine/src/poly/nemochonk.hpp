@@ -11,8 +11,13 @@
 #include "cpu_experts.hpp"
 #include "engine.hpp"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace strata::poly {
@@ -184,6 +189,35 @@ private:
         size_t len = 0;
     };
     std::vector<HostLockedSpan> host_cache_locked_spans_;
+    // --ram-experts-mib on Linux: of the experts in VRAM only the least used quarter stays locked in RAM too.  Those
+    // are the ones that trades send out; a thread lets go of the others' pages, and reads one back before its slot goes
+    // to another (may_leave_vram()).
+    static constexpr size_t kRamCopies = 4;   ///< one in this many
+    enum RamState : uint8_t { kRamOut, kRamHeld, kRamComing, kRamGoing };
+    struct RamOp {
+        int il, e;
+        bool hold;
+    };
+    bool may_leave_vram(int il, int e) override;
+    void on_upload_asked(int il, int e) override;
+    void ram_ask(int il, int e, bool hold);
+    void ram_sync();      ///< asks for what left VRAM and lets go of what needs no copy
+    float ram_score(size_t i) const;   ///< how much an expert is used: lately, then in the profile
+    void ram_loop();
+    void ram_stop();
+    void ram_want(int il, const std::vector<CpuExpert>& experts);   ///< starts the reads of those not held, all at once
+    std::unique_ptr<std::atomic<uint8_t>[]> ram_state_;
+    std::vector<uint32_t> ram_asked_;    ///< the ram_sync() at which a trade last asked for the expert
+    std::vector<uint8_t> ram_was_vram_, ram_seen_;
+    int ram_last_il_ = -1;
+    std::atomic<int64_t> ram_held_bytes_{0};
+    int64_t ram_cap_bytes_ = 0;
+    uint32_t ram_tick_ = 0;
+    std::deque<RamOp> ram_ops_;
+    std::mutex ram_m_;
+    std::condition_variable ram_cv_;
+    bool ram_quit_ = false;
+    std::thread ram_thread_;
     int64_t lock_mib_ = 0;   ///< --ram-experts-mib: the cold experts to lock in RAM, 0 = none
 
     Dev hc_head_read_;

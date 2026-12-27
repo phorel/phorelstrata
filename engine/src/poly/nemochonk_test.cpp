@@ -31,6 +31,12 @@
 
 namespace strata::poly {
 struct NemochonkTestAccess {
+    // STRATA_GPU_EXPERTS holds the cache still for the whole run: let it move from here on.
+    static void start_swaps(Engine& e, int swaps) {
+        e.freeze_experts_ = false;
+        e.opt_.expert_swaps = swaps;
+        e.start_swaps();
+    }
     static bool draft_has_moe(const Engine& e) { return e.draft_has_moe(); }
     static bool custom_moe_in_head(const Engine& e) { return e.custom_moe_in_head(); }
     static int cached_experts(const Engine& e) {
@@ -405,6 +411,35 @@ void test_tail_skip(const fs::path& model_path) {
     }
     CHECK(run(0, false, off) == 0 && run(1, false, got) == 0 && max_abs_diff(off.data(), got.data(), kVocab) == 0.0f,
           "tail skip keeps every expert in VRAM");
+}
+
+void test_ram_keeper(const fs::path& model_path) {
+    // --ram-experts-mib with swaps: experts trade places between VRAM and RAM while an answer is written, and one
+    // that has no copy in RAM is read back before it leaves VRAM.  The logits stay those of a cache that never moves.
+    ScopedEnv some_gpu("STRATA_GPU_EXPERTS", "24");
+    const auto run = [&](int swaps, int64_t lock_mib, const char* keep, std::vector<float>& out) {
+        ScopedEnv keeper("STRATA_NEMO_RAM_KEEP", keep);
+        Options o = base_opts(model_path);
+        o.ram_experts_mib = lock_mib;
+        auto e = Engine::open(o);
+        if (swaps > 0) NemochonkTestAccess::start_swaps(*e, swaps);
+        out.clear();
+        for (int i = 0; i < 200; ++i) {
+            const int32_t tok = 1 + (i / 50) * 11 + i % 7;   // the text changes every 50 tokens, and so do its experts
+            e->eval(&tok, 1, true);
+            out.insert(out.end(), e->logits(), e->logits() + kVocab);
+        }
+        return e->stats().swapped_experts;
+    };
+    std::vector<float> still, got;
+    CHECK(run(0, 0, "1", still) == 0, "no swaps without swap slots");
+    for (const char* keep : {"0", "1"}) {
+        const int64_t swapped = run(8, 1, keep, got);
+        const float diff = max_abs_diff(still.data(), got.data(), still.size());
+        std::fprintf(stderr, "ram keeper %s: %lld swaps, max diff %g\n", keep, (long long) swapped, diff);
+        CHECK(swapped > 0, "experts trade places");
+        CHECK(diff < 1e-2f, "trades do not move the logits");
+    }
 }
 
 void test_mtp_window_rollback_and_draft_step(const fs::path& model_path, const fs::path& draft_path) {
@@ -959,6 +994,7 @@ int main() {
 
     test_forward_splits_and_cache_lifecycle(model_path, draft_path);
     test_tail_skip(model_path);
+    test_ram_keeper(model_path);
     test_mtp_window_rollback_and_draft_step(model_path, draft_path);
     test_kv_q8_and_snapshot_roundtrip(model_path, draft_path);
     test_restore_after_kv_trim(model_path);

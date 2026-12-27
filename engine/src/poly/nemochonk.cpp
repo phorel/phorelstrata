@@ -28,6 +28,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
 #include <cuda_runtime.h>
@@ -666,8 +667,28 @@ void Nemochonk::init_host_cache() {
     // `avail` already leaves out what is in use: auto keeps 8 GiB of it free, a number of MiB asked for at least 3.
     const size_t headroom = size_t(auto_mode ? 8 : 3) << 30;
     const size_t cap = avail > headroom ? avail - headroom : 0;
-    const size_t budget = auto_mode ? (size_t) std::min<uint64_t>(cold_bytes, cap)
-                                    : (size_t) std::min<uint64_t>(asked, cap);
+    const char* swap_env = std::getenv("STRATA_NEMO_HOST_CACHE_SWAPS");
+    const char* keep_env = std::getenv("STRATA_NEMO_RAM_KEEP");
+    const bool ram_keep = lock_mib_ > 0 && !swap_env && !(keep_env && keep_env[0] == '0');
+    // The least used of the experts in VRAM keep a copy, out of the same budget.
+    std::vector<uint8_t> copy_mask(n_layers * ne, 0);
+    size_t copy_bytes = 0;
+    if (ram_keep) {
+        std::vector<std::pair<float, size_t>> vram;
+        for (size_t il = 0; il < n_layers; ++il) {
+            if (!runs((int) il) || ffn_of_[il] != Ffn::kMoe || layers_[il].exp_owned_mem) continue;
+            for (size_t e = 0; e < ne; ++e)
+                if (layers_[il].slot[e]) vram.push_back({ram_score(il * ne + e), il * ne + e});
+        }
+        std::sort(vram.begin(), vram.end());
+        for (size_t k = 0; k < vram.size() / kRamCopies; ++k) {
+            const Layer& L = layers_[vram[k].second / ne];
+            copy_mask[vram[k].second] = 1;
+            copy_bytes += L.gu_bytes + L.d_bytes;
+        }
+    }
+    const size_t want = auto_mode ? (size_t) std::min<uint64_t>(cold_bytes, cap) : (size_t) std::min<uint64_t>(asked, cap);
+    const size_t budget = want > copy_bytes ? want - copy_bytes : 0;
     if (budget == 0) {
         std::fprintf(stderr, "nemochonk: host expert cache: not enough free host RAM (%.1f GiB available, %.1f GiB headroom): off\n",
                      (double) avail / (1 << 30), (double) headroom / (1 << 30));
@@ -729,8 +750,7 @@ void Nemochonk::init_host_cache() {
     if (locked == 0) return;
     host_cache_experts_ = locked;
     host_cache_bytes_ = locked_bytes;
-    const char* swap_env = std::getenv("STRATA_NEMO_HOST_CACHE_SWAPS");
-    const bool keep_swaps = swap_env ? swap_env[0] == '1' : lock_mib_ > 0;
+    const bool keep_swaps = swap_env ? swap_env[0] == '1' : lock_mib_ > 0 && !ram_keep;
     std::vector<uint8_t> locked_mask(n_layers * ne, 0);
     for (size_t i = 0; i < locked; ++i) locked_mask[(size_t) chosen[i].il * ne + (size_t) chosen[i].e] = 1;
     // Drop mapped pages the prompt does not read: the dense weights and, unless swaps keep their source in RAM,
@@ -739,7 +759,7 @@ void Nemochonk::init_host_cache() {
         if (!p || !n) return;
         const uintptr_t a = (uintptr_t) p & ~(uintptr_t) (pg - 1);
         const uintptr_t b = ((uintptr_t) p + n + pg - 1) & ~(uintptr_t) (pg - 1);
-        if (b > a) (void) ::madvise((void*) a, b - a, MADV_DONTNEED);
+        if (b > a) (void) ::madvise((void*) a, b - a, ram_keep ? MADV_COLD : MADV_DONTNEED);
     };
     gg_->each([&](const TensorInfo& t) {
         if (t.name == "token_embd.weight") return;
@@ -755,10 +775,11 @@ void Nemochonk::init_host_cache() {
             if (!L.slot[(size_t) e]) continue;
             const uint8_t* up = L.exp_gate + (size_t) e * L.gu_stride;
             const uint8_t* dn = L.exp_down + (size_t) e * L.d_bytes;
-            if (keep_swaps) {
+            if (keep_swaps || copy_mask[il * ne + (size_t) e]) {
                 if (mlock_span(up, L.gu_bytes) && mlock_span(dn, L.d_bytes)) {
                     vram_src_bytes += (size_t) L.gu_bytes + L.d_bytes;
                     ++vram_src_experts;
+                    locked_mask[il * ne + (size_t) e] = 1;
                 }
             } else {
                 drop_span(up, L.gu_bytes);
@@ -766,9 +787,19 @@ void Nemochonk::init_host_cache() {
             }
         }
     }
-    if (keep_swaps && vram_src_experts > 0)
+    if (vram_src_experts > 0)
         std::fprintf(stderr, "nemochonk: host expert cache: %zu VRAM experts' source pages locked for swaps (%.1f GiB)\n",
                      vram_src_experts, (double) vram_src_bytes / (1 << 30));
+    if (ram_keep) {
+        ram_state_ = std::make_unique<std::atomic<uint8_t>[]>(n_layers * ne);
+        for (size_t i = 0; i < n_layers * ne; ++i) ram_state_[i].store(locked_mask[i] ? kRamHeld : kRamOut);
+        ram_asked_.assign(n_layers * ne, 0);
+        ram_was_vram_.assign(n_layers * ne, 0);
+        ram_tick_ = 1000;
+        ram_held_bytes_ = (int64_t) (locked_bytes + vram_src_bytes);
+        ram_cap_bytes_ = ram_held_bytes_ + ((int64_t) 256 << 20);
+        ram_thread_ = std::thread([this] { ram_loop(); });
+    }
     // Fetch the cold experts that are not locked, and the token embedding table, into cache in file order.
     struct SpanJob {
         int file;
@@ -836,6 +867,168 @@ void Nemochonk::init_host_cache() {
                  (nemo_now_ms() - t0) / 1000.0, host_cache_experts_, (double) host_cache_bytes_ / (1 << 30));
 #endif
 }
+
+#if defined(__linux__) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+namespace {
+// The whole pages of a span: outward for a lock or a read, inward for letting go, as a neighbour shares the edges.
+std::pair<void*, size_t> page_span(const uint8_t* p, size_t n, bool outward) {
+    static const uintptr_t pg = (uintptr_t) sysconf(_SC_PAGESIZE);
+    const uintptr_t lo = (uintptr_t) p, hi = lo + n;
+    const uintptr_t a = outward ? lo & ~(pg - 1) : (lo + pg - 1) & ~(pg - 1);
+    const uintptr_t b = outward ? (hi + pg - 1) & ~(pg - 1) : hi & ~(pg - 1);
+    return {(void*) a, b > a ? (size_t) (b - a) : 0};
+}
+}  // namespace
+
+void Nemochonk::ram_loop() {
+    std::vector<RamOp> ops;
+    const auto each_part = [&](const RamOp& op, auto&& f) {
+        const Layer& L = layers_[(size_t) op.il];
+        for (const auto& [p, n] : {std::pair{L.exp_gate + (size_t) op.e * L.gu_stride, (size_t) L.gu_bytes},
+                                   std::pair{L.exp_down + (size_t) op.e * L.d_bytes, (size_t) L.d_bytes}})
+            if (const auto [a, len] = page_span(p, n, op.hold); len) f(a, len);
+    };
+    for (;;) {
+        ops.clear();
+        {
+            std::unique_lock<std::mutex> l(ram_m_);
+            ram_cv_.wait(l, [&] { return ram_quit_ || !ram_ops_.empty(); });
+            if (ram_quit_) return;
+            for (; !ram_ops_.empty() && ops.size() < 16; ram_ops_.pop_front()) ops.push_back(ram_ops_.front());
+        }
+        for (const RamOp& op : ops)
+            if (op.hold) each_part(op, [](void* a, size_t len) { (void) ::madvise(a, len, MADV_WILLNEED); });
+        for (const RamOp& op : ops) {
+            // One that cannot be locked has been read all the same, and counts as held.
+            each_part(op, [&](void* a, size_t len) {
+                if (op.hold) {
+                    (void) ::mlock(a, len);
+                } else {
+                    (void) ::munlock(a, len);
+                    (void) ::madvise(a, len, MADV_COLD);   // the first to go when RAM is short
+                }
+            });
+            const Layer& L = layers_[(size_t) op.il];
+            const int64_t bytes = (int64_t) (L.gu_bytes + L.d_bytes);
+            ram_held_bytes_ += op.hold ? bytes : -bytes;
+            ram_state_[(size_t) op.il * (size_t) n_expert_ + (size_t) op.e].store(op.hold ? kRamHeld : kRamOut,
+                                                                               std::memory_order_release);
+        }
+    }
+}
+
+void Nemochonk::ram_stop() {
+    if (!ram_thread_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> l(ram_m_);
+        ram_quit_ = true;
+    }
+    ram_cv_.notify_all();
+    ram_thread_.join();
+}
+
+void Nemochonk::ram_ask(int il, int e, bool hold) {
+    ram_state_[(size_t) il * (size_t) n_expert_ + (size_t) e].store(hold ? kRamComing : kRamGoing,
+                                                                   std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> l(ram_m_);
+        ram_ops_.push_back({il, e, hold});
+    }
+    ram_cv_.notify_one();
+}
+
+float Nemochonk::ram_score(size_t i) const {
+    return (i < recent_.size() ? recent_[i] * 1e6f : 0.f) + (i < prior_.size() ? (float) prior_[i] : 0.f);
+}
+
+bool Nemochonk::may_leave_vram(int il, int e) {
+    if (!ram_state_ || layers_[(size_t) il].exp_owned_mem) return true;
+    const size_t i = (size_t) il * (size_t) n_expert_ + (size_t) e;
+    ram_asked_[i] = ram_tick_;
+    const uint8_t s = ram_state_[i].load(std::memory_order_acquire);
+    if (s == kRamOut) ram_ask(il, e, true);
+    return s == kRamHeld;
+}
+
+void Nemochonk::ram_sync() {
+    if (!ram_state_) return;
+    ++ram_tick_;
+    const size_t ne = (size_t) n_expert_;
+    int64_t bytes = ram_held_bytes_.load(std::memory_order_relaxed);
+    const bool trim = ram_tick_ % 16 == 0;
+    std::vector<std::pair<float, size_t>> copies, cold;
+    size_t vram_n = 0;
+    for (size_t il = 0; il < layers_.size(); ++il) {
+        if (!runs((int) il) || ffn_of_[il] != Ffn::kMoe || layers_[il].exp_owned_mem) continue;
+        const Layer& L = layers_[il];
+        for (size_t e = 0; e < ne; ++e) {
+            const size_t i = il * ne + e;
+            const bool vram = L.slot[e] != nullptr;
+            const bool left = !vram && ram_was_vram_[i];
+            ram_was_vram_[i] = vram;
+            vram_n += vram;
+            const uint8_t s = ram_state_[i].load(std::memory_order_acquire);
+            if (left && s == kRamGoing) ram_was_vram_[i] = 1;   // looked at again once its pages are gone
+            else if (left && s == kRamOut && bytes < ram_cap_bytes_) {
+                // A prompt borrows the VRAM of far more than fit, and they go back there after it: the rest of them
+                // are read when they are used.
+                ram_ask((int) il, (int) e, true);
+                bytes += (int64_t) (L.gu_bytes + L.d_bytes);
+            }
+            if (trim && s == kRamHeld && ram_tick_ - ram_asked_[i] > 64)
+                (vram ? copies : cold).push_back({ram_score(i), i});
+        }
+    }
+    if (!trim) return;
+    const auto let_go = [&](size_t i) {
+        const Layer& L = layers_[i / ne];
+        ram_ask((int) (i / ne), (int) (i % ne), false);
+        bytes -= (int64_t) (L.gu_bytes + L.d_bytes);
+    };
+    if (copies.size() > vram_n / kRamCopies) {
+        const auto keep = copies.begin() + (ptrdiff_t) (vram_n / kRamCopies);
+        std::nth_element(copies.begin(), keep, copies.end());
+        for (auto it = keep; it != copies.end(); ++it) let_go(it->second);
+    }
+    if (bytes <= ram_cap_bytes_) return;
+    std::sort(cold.begin(), cold.end());
+    for (size_t k = 0; k < cold.size() && bytes > ram_cap_bytes_; ++k) let_go(cold[k].second);
+}
+
+void Nemochonk::on_upload_asked(int il, int e) {
+    if (lock_mib_ <= 0 || layers_[(size_t) il].exp_owned_mem) return;
+    const Layer& L = layers_[(size_t) il];
+    if (ram_state_ && ram_state_[(size_t) il * (size_t) n_expert_ + (size_t) e].load(std::memory_order_relaxed) == kRamHeld)
+        return;
+    for (const auto& [a, len] : {page_span(L.exp_gate + (size_t) e * L.gu_stride, L.gu_bytes, true),
+                                 page_span(L.exp_down + (size_t) e * L.d_bytes, L.d_bytes, true)})
+        (void) ::madvise(a, len, MADV_WILLNEED);
+}
+
+void Nemochonk::ram_want(int il, const std::vector<CpuExpert>& experts) {
+    if (lock_mib_ <= 0) return;
+    const Layer& L = layers_[(size_t) il];
+    ram_seen_.assign((size_t) n_expert_, 0);
+    for (const CpuExpert& c : experts) {
+        const size_t e = (size_t) ((const uint8_t*) c.down - L.exp_down) / L.d_bytes;
+        if (std::exchange(ram_seen_[e], 1)) continue;
+        if (ram_state_ && ram_state_[(size_t) il * (size_t) n_expert_ + e].load(std::memory_order_relaxed) == kRamHeld)
+            continue;
+        for (const auto& [a, len] : {page_span((const uint8_t*) c.gate, L.gu_bytes, true),
+                                     page_span((const uint8_t*) c.down, L.d_bytes, true)})
+            (void) ::madvise(a, len, MADV_WILLNEED);
+    }
+}
+#else
+void Nemochonk::ram_loop() {}
+void Nemochonk::ram_stop() {}
+void Nemochonk::ram_ask(int, int, bool) {}
+bool Nemochonk::may_leave_vram(int, int) { return true; }
+void Nemochonk::ram_sync() {}
+float Nemochonk::ram_score(size_t) const { return 0.f; }
+void Nemochonk::on_upload_asked(int, int) {}
+void Nemochonk::ram_want(int, const std::vector<CpuExpert>&) {}
+#endif
 
 int Nemochonk::widest() const {
     return std::max({n_embd_, n_ff_, n_ff_exp_, n_ff_shexp_, n_head_attn_ * head_dim_, latent_});
@@ -1109,6 +1302,7 @@ Nemochonk::~Nemochonk() {
 #if defined(STRATA_GPU_METAL)
     metal_destroy();
 #elif !defined(STRATA_GPU_SYCL)
+    ram_stop();
     if (split_) (void) cudaSetDevice(device_);
     destroy_decode_graphs();
     if (lm_head_sm120_) {
@@ -2276,6 +2470,8 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
     (void) B; (void) il; (void) n;
 #else
     Layer& L = layers_[(size_t) il];
+    if (il < ram_last_il_) ram_sync();   // a new pass
+    ram_last_il_ = il;
     const int pmode = nprof().mode;
     const bool ps = pmode == 1;
     const double moe_h0 = pmode ? nemo_now_ms() : 0.0;
@@ -2380,6 +2576,7 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
         if (cpu_any) {
             // Flush WDDM user-mode command buffer so mixer + shared + cached GPU experts run concurrently with CPU.
             flush_gpu_queue(st_);
+            ram_want(il, dec_cpu_);
             strata::poly::cpu_experts(*workers_, dec_cpu_.data(), (int) dec_cpu_.size(), 1, (int) L.gu_type,
                                       (int) L.u_type, (int) L.d_type, latent_, n_ff_expert_, h_dec_lat_, 16.0f, false,
                                       h_dec_cpu_, nullptr, nullptr, nullptr, 0.f, 0.f, true);
@@ -2612,6 +2809,7 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
         if (cpu_any) {
             flush_gpu_queue(st_);
             const size_t nl = (size_t) n * (size_t) latent_;
+            ram_want(il, prompt_ce_);
             strata::poly::cpu_experts(*workers_, prompt_ce_.data(), (int) prompt_ce_.size(), n, (int) L.gu_type,
                                       (int) L.u_type, (int) L.d_type, latent_, n_ff_expert_, h_prompt_in_, 16.0f,
                                       false, h_prompt_out_, nullptr, nullptr, nullptr, 0.f, 0.f, true);
@@ -3015,6 +3213,7 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                          n_stream_chunks);
         }
         const double cc0 = pmode ? nemo_now_ms() : 0.0;
+        if (cpu_any) ram_want(il, prompt_ce_);
         if (cpu_any)
             strata::poly::cpu_experts(*workers_, prompt_ce_.data(), (int) prompt_ce_.size(), n, (int) L.gu_type,
                                       (int) L.u_type, (int) L.d_type, latent_, n_ff_expert_, lin_h, 16.0f, false,

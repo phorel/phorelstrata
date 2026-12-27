@@ -2848,9 +2848,9 @@ class Model:
         if self.arch == "qwen35moe":
             vals["PS_TAIL_SKIP"] = "6"
         if self.arch == "nemochonk":
-            # The engine locks this much of the file in RAM: 13500 leaves 3.7 GB of 32 free, 15500 left 2
+            # The engine locks this much of the file in RAM, copies of experts in VRAM included
             # (measured 2026-12-26). Prompts read at 500-600 tok/s with a batch of 4096.
-            vals.update(ENGINE="polystrata", PS_RAM_EXPERTS="13500", PS_PROMPT_BATCH="4096", PS_THREADS="6")
+            vals.update(ENGINE="polystrata", PS_RAM_EXPERTS="17500", PS_PROMPT_BATCH="4096", PS_THREADS="6")
             # Mistral's own sampling; PolyStrata applies no card on strata-poly here, so blank is greedy, and it loops
             vals.update(PS_TEMP="1.0", PS_TOP_P="1.0", PS_MIN_P="0.005")
         if self.arch in INKLING_ARCHS:
@@ -3058,7 +3058,7 @@ def autofill(model: Model, hw: dict[str, str]) -> tuple[list[Suggestion], list[s
         if model.arch == "nemochonk":
             out.append(Suggestion("PS_PROMPT_BATCH", "4096" if vram >= 8 else "2048", f"for {vram:g} GB of VRAM", same_pc))
             if ram >= 24:
-                lock = min(13500 + (ram - 32) * 1024, model.size * 1024)
+                lock = min(17500 + (ram - 32) * 1024, model.size * 1024)
                 out.append(Suggestion("PS_RAM_EXPERTS", str(int(lock // 500 * 500)),
                                       "leaves RAM for the desktop", same_pc))
     elif engine == "llama.cpp":

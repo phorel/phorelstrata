@@ -599,7 +599,7 @@ rustingstrata serve --model M --gpu --backend cuda|vulkan --ctx N --addr HOST:PO
   the other engines.
 - NemoChonk (`nemochonk`) runs on the fork since the 2026-12-26 merge. `POLY_UP_ARCHS = {"nemochonk"}` sends it back to
   the release in `PolyStrata-upstream/PolyStrata`, which has its own `PolyStrata-data`. RAM for experts locks that much
-  of the file in RAM: 13500 with a prompt batch of 4096 measured best on 32 GB.
+  of the file in RAM: 17500 with a prompt batch of 4096 measured best on 32 GB.
 - It extracts the tokenizer with `tools/strata_tokenizer.py` into `PolyStrata-data/packs/launcher-<stem>` the first
   time. A pack PolyStrata's setup made for the same file (`packs/*-<stem>`) is reused, keeping its learned expert
   profile.

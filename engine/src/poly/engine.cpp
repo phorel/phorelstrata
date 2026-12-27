@@ -18349,7 +18349,7 @@ void Engine::follow(int written) {
     bool leaves = false;
     const auto dispatch_pair = [&](int in_il, int in_e, int out_il, int out_e, uint8_t* spare = nullptr) {
         uint8_t*& given = layers_[(size_t) out_il].slot[(size_t) out_e];
-        if (!given) return;
+        if (!given || !may_leave_vram(out_il, out_e)) return;
         if (!spare && !mirror_of_.empty() && !mirror(out_il, out_e)) {
             if ((spare = mirror_take(out_il))) {
                 if (!std::exchange(leaves, true)) {   // what st_ still reads of a spare or writes to a slot
@@ -18415,6 +18415,7 @@ void Engine::follow(int written) {
                 if (pool_) s->takes = (int64_t) xo;
             }
         }
+        on_upload_asked(in_il, in_e);
         s->at.store(Swap::kAsked);
         asked = true;
     };
@@ -18459,6 +18460,7 @@ void Engine::follow(int written) {
         s.uncached = metal_uma_swap_use_uncached_read(stage_expert_uncached(s.il, (size_t) s.e), pool_uncached_);
 #endif
         s.takes = -1;
+        on_upload_asked(s.il, s.e);
         s.at.store(Swap::kAsked, std::memory_order_release);
         asked = true;
         --n_free;
