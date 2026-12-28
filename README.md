@@ -10,11 +10,6 @@ PhorelStrata is specifically optimized for Mistral NemoChonk Nano where it gets 
 
 It will run on any hardware supported by PolyStrata, but specific optimizations were made for Nvidia 20xx cards. The other optimizations like wait-state reductions still work on other hardware aswell. Any system that's relatively low on RAM will get better performance from the improved offloading methods that are used in PhorelStrata.
 
-Other models that work well on this hardware in Phorelstrata:
-- Inking 2 Mini
-- Gemma 4
-- Qwen 3.8 35B
-- Any MoE model, including ones normally too large for your VRAM+RAM
 
 ## Speeds
 
