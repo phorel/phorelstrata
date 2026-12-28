@@ -1,7 +1,7 @@
 <img width="1600" height="385" alt="logo-dark" src="https://github.com/user-attachments/assets/8e9cfb0a-05d5-49d9-8e9b-fcb17701bebd" />
 <br>
 <br>
-<h1 align="center">A highly optimized inference engine that runs MoE models at high speeds on hardware with limited VRAM and RAM.</h1>
+<h1 align="center">An inference engine that is highly optimized to run MoE models at high speeds on hardware with limited VRAM and RAM.</h1>
 
 PhorestStrata is a fork of Strata that has been highly optimized for systems with limited VRAM and limited RAM, using predictive loading and offloading and minimal weight states. It also has optimized code for Turing cards. PhorelStrata runs many MoE models but contains especially optimized code for Mistral NemoChonk 90B A7B and Qwen 4 35B A4B.
 
