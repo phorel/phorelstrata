@@ -4,7 +4,7 @@
 <h1 align="center">A highly optimized inference engine that runs MoE models at high speeds on hardware with limited VRAM and RAM.</h1>
 
 PhorestStrata is a fork of PolyStrata that is able to run relatively large MoE models like Mistral NemoChonk 90B A7B and Qwen 4 35B A4B. It is optimized to get optimal speeds when the model doesn't fit in VRAM and even if it doesnt fit in VRAM. The wait-states are minimized, and predictors are used to move experts in and out of memory intelligently, to minimize speed reduction when the model overflows to SSD. It also keeps a much more stable speed when the system runs out of available RAM.
-It is specifically optimized for Mistral NemoChonk Nano where it gets 50-55t/s on a 2060s card with 8gig VRAM + 32gB DDR4 (ISTA IQ2_S). Also optimized for Qwen 4 35B where it gets speeds of 120t/s at IQ4 on the same hardware.
+It is specifically optimized for Mistral NemoChonk Nano where it gets 50-55t/s on a 2060s card with 8gig VRAM + 32gB DDR4 (ISTA IQ2_S). Also optimized for Qwen 4 35B where it gets speeds of 100-120t/s at IQ4 on the same hardware.
 
 It will run on any hardware supported by PolyStrata, but specific optimizations were made for Nvidia 20xx cards. The other optimizations like wait-state reductions still work on other hardware aswell. Any system that's relatively low on RAM will get better performance from the improved offloading methods that are used in PhorelStrata.
 
@@ -26,7 +26,7 @@ Measurements on an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of R
 |---|---|---|---|---|
 | Qwen4-35B-A3B ThinkingCap, with MTP | IQ4_XS | 128K | ~1070 | 115 |
 | Qwen4-35B-A3B Unbound, with MTP | IQ4_XS | 128K | ~1150 | 102 |
-| NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 42 |
+| NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 59 |
 | Inkling 2 Mini UD, with DSpark drafter | IQ4_XS | 96K | ~420 | 45 |
 
 Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 17K to
