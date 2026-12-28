@@ -2748,6 +2748,8 @@ protected:
     /// back from the card: given back, the copies held every 4,833-token read of Qwen3.6 UD-Q3_K_M on a 4090 2-3%
     /// under the default's.
     bool refills_mirror() const { return opt_.lock_experts; }
+    /// A slot of the mirror for trade class c when none is spare, its expert let go to the files, or null.
+    virtual uint8_t* mirror_make_room(int c) { (void) c; return nullptr; }
     void mirror_give(int il, int e);          ///< the expert is on the card: its slot is a spare again
     void mirror_keep(int il, int e, const uint8_t* vram);   ///< the expert leaves the card: its slot copied back
     GatherPiece* gather_slot();
@@ -4285,6 +4287,7 @@ protected:
     std::vector<const uint8_t*> warm_pin_;
     size_t warm_pin_bytes_ = 0;
     std::atomic<int64_t> warm_pin_swaps_{0};
+    bool own_trades_ = true;   ///< follow() trades experts; false where the architecture does so itself
     int warm_half_ = 0, warm_trades_ = 0;   ///< zero keeps the model defaults
     void init_warm_swaps();
     friend struct WarmPinTestAccess;
@@ -4532,6 +4535,10 @@ protected:
     void build_cold_lut(size_t budget_bytes = SIZE_MAX, const std::vector<std::pair<int, int>>* only_experts = nullptr);
     bool has_cold_lut(int il, int e) const;
     bool attach_cold_lut(int il, int e, CpuExpert& ce);
+
+    bool out_busy_ = false;   ///< copies on out_st_ beyond leaving_'s still read the cache
+    /// Dense IQ3_S matrices go to the card as Q4_K (iq3s_q4k.hpp).  Set by an architecture in load_geometry().
+    bool iq3s_as_q4k_ = false;
 
     // Opt-in row-scaled FP8 E4M3 Hyper-Connection rows (--hc-fp8 / STRATA_POLY_HC_FP8=1, CUDA SM89+).
     bool hc_fp8_on_ = false;

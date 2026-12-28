@@ -70,16 +70,17 @@ void decode_moe_combine_norm(const float* gpu_out, const float* weights, int nc,
 
 /// Decode MoE epilogue all in one launch: weighted sum of the resident outputs and CPU output, routed RMS norm,
 /// Q8_1 image, latent_up Q8_0 projection and the hc3 wide-residual write of fo + latent_up.  Returns false (nothing
-/// launched) when a condition does not hold; the caller runs the separate steps then.
-bool decode_moe_combine_latent_hc3(const float* gpu_out, const float* weights, int nc, const float* cpu_out,
+/// launched) when a condition does not hold; the caller runs the separate steps then.  cpu_host is host memory.
+bool decode_moe_combine_latent_hc3(const float* gpu_out, const float* weights, int nc, const float* cpu_host,
                                    const float* norm_w, const void* latent_up_w, float* r, const float* fo,
                                    const float* mix, const float* wmix, void* q8_scratch, int n_embd, int latent,
                                    float eps, void* stream);
 
-/// Decode MoE router + latent shortcut in one launch: F32 gate_inp (n_expert rows) and Q8_0 latent_down (latent rows)
+/// Decode MoE router + latent shortcut in one launch: F32 or BF16 gate_inp (n_expert rows) and Q8_0 latent_down (latent rows)
 /// against the same pre-mixer shortcut (float and its Q8_1 image), the outputs contiguous as out[0..n_expert+latent).
-bool decode_router_latent(const void* gate_f32, const void* latent_q8, const float* shortcut, const void* shortcut_q8,
-                          float* out, int n_embd, int n_expert, int latent, void* stream);
+/// `host`, pinned memory, gets the same values: a copy there waits for the 2 MB copies of the trades on its engine.
+bool decode_router_latent(const void* gate, bool bf16, const void* latent_q8, const float* shortcut,
+                          const void* shortcut_q8, float* out, float* host, int n_embd, int n_expert, int latent, void* stream);
 
 /// Decode attention: store three fp16 rows (K, V, indexer K) to their caches in one launch.
 void store_f16_3_decode(const float* k, const float* v, const float* idx_k, uint16_t* k_cache, uint16_t* v_cache,

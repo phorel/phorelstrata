@@ -121,6 +121,7 @@ struct CpuExpert {
     strata::quant::TmacFormat tmac_gu_fmt{};
     strata::quant::TmacFormat tmac_u_fmt{};
     strata::quant::TmacFormat tmac_d_fmt{};
+    int id = -1;   ///< the caller's: which expert of the layer it is
 };
 
 /// Checks that ggml-cpu has a dot product for both types.  Call once per layer format at load.

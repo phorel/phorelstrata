@@ -11,6 +11,7 @@
 #include "cpu_experts.hpp"
 #include "engine.hpp"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -51,6 +52,7 @@ protected:
 #if !defined(STRATA_GPU_METAL)
     bool try_bitplane_picks(const float* h, int rows, Likeliest* out) override;
 #endif
+    bool router_bf16() const override { return true; }
     int widest() const override;
     int streams() const override { return 3; }
     void layer_head(Layer& L, int il, int n) override;
@@ -192,6 +194,8 @@ private:
     // --ram-experts-mib on Linux: of the experts in VRAM only the least used quarter stays locked in RAM too.  Those
     // are the ones that trades send out; a thread lets go of the others' pages, and reads one back before its slot goes
     // to another (may_leave_vram()).
+    int swap_half() const override { return swap_half_; }
+    int swap_half_ = 128;   ///< tokens; 48 where missed experts stay on the card (give_slot())
     static constexpr size_t kRamCopies = 4;   ///< one in this many
     enum RamState : uint8_t { kRamOut, kRamHeld, kRamComing, kRamGoing };
     struct RamOp {
@@ -205,6 +209,100 @@ private:
     float ram_score(size_t i) const;   ///< how much an expert is used: lately, then in the profile
     void ram_loop();
     void ram_stop();
+    // The RAM tier on CUDA: the engine's pinned mirror (mirror_of_), holding only as many experts as --ram-experts-mib
+    // has room for.  A trade then uploads from it and copies the outgoing expert back into it, with no copy by the CPU
+    // and no read of the file.  Experts that the mirror lacks are used through the mapping, and the ones used most
+    // take the place of its least used (pin_sync(), pin_loop()).
+    bool pin_build(const std::vector<std::pair<int, int>>& experts);
+    void pin_sync();
+    void pin_loop();
+    void pin_rank();
+    int64_t pin_ranked_ = 0;   ///< ram_tick_ then
+    // What stays in RAM: what was used lately, and the profile only between experts not used for long.  Over a trace of
+    // three answers, with room for 30% of the experts, the profile alone read 121 experts a token and this 14.
+    float pin_score(size_t i) const { return recent_[i] + 1e-4f * pin_use_[i]; }
+    uint8_t* mirror_make_room(int c) override;
+    int busy_il_ = -1;   ///< mirror_make_room(): the CPU reads this layer's experts
+    // An expert that neither the mirror nor the file cache has: several threads read it at once into the mirror, in
+    // place of the one there not used for longest, while the CPU computes the layer's others.
+    struct MissPiece {
+        uint8_t* to;
+        const uint8_t* from;
+        size_t n;
+        std::atomic<int>* left;
+    };
+    struct Miss {
+        size_t k;
+        uint8_t* at;
+        bool keep;   ///< at is a slot of the mirror
+        int left;    ///< in miss_left_: the pieces still being read
+    };
+    static constexpr size_t kMissMost = 24;
+    static constexpr int kMissThreads = 12;
+    bool miss_read(int il, std::vector<CpuExpert>& experts);   ///< starts the reads; false: none needed
+    const Miss* miss_start(int il, int e);
+    static bool miss_cached(const uint8_t* p, size_t n);
+    void miss_wait(int j);   ///< for miss_read()'s experts[j]
+    void miss_done();
+    void miss_loop();
+    std::vector<std::thread> miss_th_;
+    std::vector<int> miss_fds_;
+    std::mutex miss_m_;
+    std::condition_variable miss_cv_;
+    std::deque<MissPiece> miss_ops_;
+    bool miss_quit_ = false;
+    std::vector<Miss> miss_;
+    uint64_t miss_used_ = 0;
+    std::array<std::atomic<int>, kMissMost> miss_left_{};
+    std::vector<const std::atomic<int>*> miss_of_;
+    std::vector<uint8_t> miss_late_, miss_buf_;
+    size_t miss_stride_ = 0;
+    int default_swaps() const override { return 128; }   // before the PCIe probe scales it: 34 at 13 GB/s
+    const uint8_t* expert_up(int il, size_t e) const {
+        const Layer& L = layers_[(size_t) il];
+        const uint8_t* m = mirror(il, (int) e);
+        return m ? m : L.exp_gate + e * L.gu_stride;
+    }
+    const uint8_t* expert_down(int il, size_t e) const {
+        const Layer& L = layers_[(size_t) il];
+        const uint8_t* m = mirror(il, (int) e);
+        return m ? m + L.gu2() : L.exp_down + e * L.d_bytes;
+    }
+    // A share of a decode layer's missed experts goes to the card, from the mirror into assist_buf_, and is computed
+    // there while the CPU computes the others: PCIe is idle then, and the CPU is what the layer waits for.
+    int assist_take(int missed) const { return std::min((int) ((float) missed * 0.45f + 0.4f), kAssistMax); }
+    static constexpr int kAssistMax = 6;
+    uint8_t* assist_buf_ = nullptr;
+    size_t assist_stride_ = 0;
+    void *assist_st_ = nullptr, *assist_ev_ = nullptr;
+    void *exp_st_ = nullptr, *exp_ev_ = nullptr, *xq_exp_ = nullptr;   ///< one token's experts on the card
+    // Such an expert stays on the card, in place of a cached one used less: the upload that computes it is the trade's.
+    // The ones to give up (give_) got their copy in the mirror before, so the slot is free at once.
+    void give_sync();
+    uint8_t* give_slot(int il, int e);   ///< the slot of a less used expert, now e's, or null
+    const int32_t* picked_ = nullptr;   ///< the running layer's experts
+    size_t n_picked_ = 0;
+    std::vector<std::vector<size_t>> give_;   ///< per trade class: cached experts with a copy, the least used last
+    std::vector<size_t> give_want_;
+    struct Copied {
+        size_t k;
+        const uint8_t* from;
+        uint8_t* to;
+    };
+    std::vector<Copied> give_out_;   ///< on their way into the mirror, on out_st_
+    static constexpr float kGiveMin = 0.3f;   ///< how much more e must have been used lately than the one it replaces
+    static constexpr size_t kGiveMost = 64;   ///< experts kept ready to be given up
+    struct PinFill {
+        size_t k;
+        uint8_t* slot;
+    };
+    std::vector<float> pin_use_;                 ///< per (layer, expert): its uses, halved every kPinHalf tokens
+    std::vector<int64_t> pin_seen_;              ///< use_ as pin_rank() last saw it
+    std::vector<uint8_t> pin_coming_;
+    std::vector<std::vector<size_t>> pin_cold_;  ///< per trade class: the mirror's least used, the least last
+    std::vector<size_t> pin_spares_;             ///< per trade class: the spare slots the trades need
+    std::vector<PinFill> pin_done_;
+    std::deque<PinFill> pin_ops_;
     void ram_want(int il, const std::vector<CpuExpert>& experts);   ///< starts the reads of those not held, all at once
     std::unique_ptr<std::atomic<uint8_t>[]> ram_state_;
     std::vector<uint32_t> ram_asked_;    ///< the ram_sync() at which a trade last asked for the expert
@@ -278,6 +376,7 @@ private:
     void* win_hid_q8_ = nullptr;
     int32_t *h_win_tok_off_ = nullptr, *d_win_tok_off_ = nullptr;
     float *h_win_w_ = nullptr, *d_win_w_ = nullptr;
+    std::vector<const uint8_t*> win_cw_;   ///< the weights of a window's uses on the card
     std::vector<int32_t> win_ids_, win_cid_, win_crow_;
     std::vector<int> win_rank_;                  ///< --tail-skip: an expert's best place in the window
     std::vector<float> win_w_;

@@ -5,6 +5,7 @@
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/q8_1_finite.hpp"
 
+#include <cstring>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -2304,25 +2305,34 @@ __device__ __forceinline__ void q81_store_warp_typed(float xi, int lane, DecQ81B
     if (lane == 0) y[block].ds = strata::kernels::q8_1_ds(d, sum);
 }
 
-__global__ void decode_router_latent_kernel(const float* __restrict__ gate_f32,
+__device__ __forceinline__ float4 router_weights(const float4* w, int i) { return w[i]; }
+// BF16 is an F32's upper half.
+__device__ __forceinline__ float4 router_weights(const uint2* w, int i) {
+    const uint2 v = w[i];
+    return make_float4(__uint_as_float(v.x << 16), __uint_as_float(v.x & 0xffff0000u), __uint_as_float(v.y << 16),
+                       __uint_as_float(v.y & 0xffff0000u));
+}
+
+template <typename Gate4>   // float4: F32, uint2: BF16
+__global__ void decode_router_latent_kernel(const Gate4* __restrict__ gate,
                                             const DecQ80Block* __restrict__ latent_q8,
                                             const float* __restrict__ shortcut,
                                             const DecQ81Block* __restrict__ shortcut_q8, float* __restrict__ out,
-                                            int n_embd, int n_expert, int latent) {
+                                            float* __restrict__ host, int n_embd, int n_expert, int latent) {
     const int row = (int) blockIdx.x;
     const int tid = (int) threadIdx.x;
     if (row < n_expert) {
-        const float4* wr = reinterpret_cast<const float4*>(gate_f32 + (size_t) row * (size_t) n_embd);
         const float4* x4 = reinterpret_cast<const float4*>(shortcut);
         const int nv = n_embd / 4;
+        const Gate4* wr = gate + (size_t) row * (size_t) nv;
         float acc = 0.0f;
         for (int i = tid; i < nv; i += (int) blockDim.x) {
-            const float4 w = wr[i], x = x4[i];
+            const float4 w = router_weights(wr, i), x = x4[i];
             acc += w.x * x.x + w.y * x.y + w.z * x.z + w.w * x.w;
         }
         __shared__ float part[32];
         acc = block_sum_n(acc, part);
-        if (tid == 0) out[row] = acc;
+        if (tid == 0) out[row] = host[row] = acc;
     } else {
         const int lr = row - n_expert;
         const int nb = n_embd / 32;
@@ -2348,13 +2358,18 @@ __global__ void decode_router_latent_kernel(const float* __restrict__ gate_f32,
             const int nw = (int) (blockDim.x >> 5);
             float s = 0.0f;
             for (int i = 0; i < nw; ++i) s += wsum[i];
-            out[row] = s;
+            out[row] = host[row] = s;
         }
     }
 }
 
+/// The CPU's part of a layer's output as a kernel argument: a copy to the card waits for a copy engine.
+struct DecodeCpuLatent {
+    float v[768];
+};
+
 __global__ void decode_moe_combine_latent_hc3_kernel(
-    const float* __restrict__ gpu_out, DecodeMoeWeights w, int nc, const float* __restrict__ cpu_out,
+    const float* __restrict__ gpu_out, DecodeMoeWeights w, int nc, DecodeCpuLatent cpu, bool cpu_any,
     const float* __restrict__ norm_w, const DecQ80Block* __restrict__ latent_w, float* __restrict__ r,
     const float* __restrict__ fo, const float* __restrict__ mix, const float* __restrict__ wmix, int n_embd,
     int latent, float eps) {
@@ -2369,7 +2384,7 @@ __global__ void decode_moe_combine_latent_hc3_kernel(
     for (int d = tid; d < latent; d += nthreads) {
         float acc = 0.0f;
         for (int j = 0; j < nc; ++j) acc += w.w[j] * gpu_out[(size_t) j * (size_t) latent + (size_t) d];
-        if (cpu_out) acc = acc + cpu_out[d];
+        if (cpu_any) acc = acc + cpu.v[d];
         sx[d] = acc;
         ss += acc * acc;
     }
@@ -2485,32 +2500,40 @@ void decode_moe_combine_norm(const float* gpu_out, const float* weights, int nc,
     check_launch("decode_moe_combine_norm");
 }
 
-bool decode_moe_combine_latent_hc3(const float* gpu_out, const float* weights, int nc, const float* cpu_out,
+bool decode_moe_combine_latent_hc3(const float* gpu_out, const float* weights, int nc, const float* cpu_host,
                                    const float* norm_w, const void* latent_up_w, float* r, const float* fo,
                                    const float* mix, const float* wmix, void* q8_scratch, int n_embd, int latent,
                                    float eps, void* stream) {
     (void) q8_scratch;
-    if (n_embd <= 0 || latent <= 0 || latent > 1024 || (latent % 32) != 0 || (n_embd % 32) != 0 || nc > 16)
+    if (n_embd <= 0 || latent <= 0 || latent > (int) (sizeof(DecodeCpuLatent) / sizeof(float)) || (latent % 32) != 0 || (n_embd % 32) != 0 || nc > 16)
         return false;
     if (!gpu_out || !weights || !norm_w || !latent_up_w || !r || !fo || !mix || !wmix) return false;
     DecodeMoeWeights w{};
     for (int j = 0; j < nc; ++j) w.w[j] = weights[j];
+    DecodeCpuLatent cpu;
+    if (cpu_host) std::memcpy(cpu.v, cpu_host, (size_t) latent * sizeof(float));
     const int blocks = std::min(64, std::max(1, n_embd / 32));
     decode_moe_combine_latent_hc3_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(
-        gpu_out, w, nc, cpu_out, norm_w, (const DecQ80Block*) latent_up_w, r, fo, mix, wmix, n_embd, latent, eps);
+        gpu_out, w, nc, cpu, cpu_host != nullptr, norm_w, (const DecQ80Block*) latent_up_w, r, fo, mix, wmix, n_embd, latent, eps);
     check_launch("decode_moe_combine_latent_hc3");
     return true;
 }
 
-bool decode_router_latent(const void* gate_f32, const void* latent_q8, const float* shortcut,
-                          const void* shortcut_q8, float* out, int n_embd, int n_expert, int latent, void* stream) {
-    if (!gate_f32 || !latent_q8 || !shortcut || !shortcut_q8 || !out || n_embd <= 0 || (n_embd % 32) != 0 ||
+bool decode_router_latent(const void* gate, bool bf16, const void* latent_q8, const float* shortcut,
+                          const void* shortcut_q8, float* out, float* host, int n_embd, int n_expert, int latent,
+                          void* stream) {
+    if (!gate || !latent_q8 || !shortcut || !shortcut_q8 || !out || !host || n_embd <= 0 || (n_embd % 32) != 0 ||
         n_expert <= 0 || latent <= 0)
         return false;
     const int blocks = n_expert + latent;
-    decode_router_latent_kernel<<<blocks, 128, 0, (cudaStream_t) stream>>>(
-        (const float*) gate_f32, (const DecQ80Block*) latent_q8, shortcut, (const DecQ81Block*) shortcut_q8, out,
-        n_embd, n_expert, latent);
+    if (bf16)
+        decode_router_latent_kernel<<<blocks, 128, 0, (cudaStream_t) stream>>>(
+            (const uint2*) gate, (const DecQ80Block*) latent_q8, shortcut, (const DecQ81Block*) shortcut_q8, out, host,
+            n_embd, n_expert, latent);
+    else
+        decode_router_latent_kernel<<<blocks, 128, 0, (cudaStream_t) stream>>>(
+            (const float4*) gate, (const DecQ80Block*) latent_q8, shortcut, (const DecQ81Block*) shortcut_q8, out,
+            host, n_embd, n_expert, latent);
     check_launch("decode_router_latent");
     return true;
 }

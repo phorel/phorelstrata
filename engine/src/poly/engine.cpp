@@ -63,6 +63,7 @@
 #include "dense_tc.hpp"
 #include "dense_tc_note_policy.hpp"
 #include "hc_fp8.hpp"
+#include "iq3s_q4k.hpp"
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 #include "moe_iq3s_tc.hpp"
 #endif
@@ -10451,7 +10452,7 @@ void Engine::settle_swaps(bool drain_loan, bool cancel) {
         throw std::runtime_error(msg);
     }
     ck(cudaStreamSynchronize(cs(swap_st_)), "expert upload");
-    if (!leaving_.empty()) {
+    if (!leaving_.empty() || out_busy_) {
         ck(cudaStreamSynchronize(cs(out_st_)), "expert upload");
         if (cancel) cancel_leaving();
     }
@@ -11679,6 +11680,25 @@ Dev Engine::upload_as(const TensorInfo* t, const std::string& name, int64_t n_in
     if (want == kHcFp8) want = kAnyMat;
 #endif
     if (want == kGuessMat) want = kAnyMat;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (iq3s_as_q4k_ && want == kAnyMat && !fix && t->type == 21) {
+        const size_t blocks = bytes / kIq3sBlock, out = blocks * kQ4kBlock;
+        const Dev d{dense_ ? dense_ + dense_at_ : nullptr, 12, (int) n_in, (int) n_out};
+        dense_at_ += pad(out) + kTail;
+        if (!dense_) return d;
+        if (dense_at_ > dense_bytes_) throw std::logic_error("the dense arena is too small for " + t->name);
+        TempMmapBuf<uint8_t> q(out);
+        const uint8_t* src = (const uint8_t*) home(*t).data(*t);
+        Workers pool(std::max(1u, std::thread::hardware_concurrency() / 2));
+        constexpr size_t kPart = 1024;
+        pool.run((int) ((blocks + kPart - 1) / kPart), [&](int k) {
+            const size_t a = (size_t) k * kPart;
+            iq3s_to_q4k(src + a * kIq3sBlock, q.data() + a * kQ4kBlock, std::min(kPart, blocks - a));
+        });
+        h2d(d.p, q.data(), out);
+        return d;
+    }
+#endif
     const bool as_is = !fix && ((t->type == kTypeF32 && want != kExactBF16) ||
                                 (want != kF32 && t->type == kTypeBF16) ||
                                 (want == kAnyMat && kernels::native_mmvq_supported((int) t->type)));
@@ -14578,7 +14598,7 @@ void Engine::rank_swaps_fast(const std::vector<float>& recent, const std::vector
 }
 
 void Engine::kick_async_rank(int predicted_written) {
-    if (!async_swap_ || !async_rank_ || n_swap_ == 0 || freeze_experts_ || all_cached() || n_trade_ <= 0 ||
+    if (!own_trades_ || !async_swap_ || !async_rank_ || n_swap_ == 0 || freeze_experts_ || all_cached() || n_trade_ <= 0 ||
         recent_.empty() || !refill_.empty() || predicted_written <= 0 || loan_ret_.active())
         return;
     int nf = n_swap_;
@@ -18647,7 +18667,8 @@ void Engine::follow(int written) {
     };
 #endif
 
-    if (async_swap_) {
+    if (!own_trades_) {   // the architecture does it as it computes
+    } else if (async_swap_) {
         std::vector<SwapPair> local_pairs;
         std::vector<SwapPair>& pairs = async_rank_ ? async_rank_->main_pairs : local_pairs;
         if (!take_async_rank(written, n_free, pairs)) {
@@ -31180,6 +31201,8 @@ void Engine::build_mirror() {
 uint8_t* Engine::mirror_take(int il) {
     const int c = layers_[(size_t) il].trade;
     if (mirror_spare_.empty() || c < 0) return nullptr;
+    if (mirror_spare_[(size_t) c].empty())
+        if (uint8_t* s = mirror_make_room(c)) return s;
     if (mirror_spare_[(size_t) c].empty() && !refills_mirror() && !loan_ret_.active()) {
         const size_t ne = (size_t) n_expert_, n = mirror_of_.size();
         for (size_t k = 0; k < n && mirror_spare_[(size_t) c].empty(); ++k) {
