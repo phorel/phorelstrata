@@ -2323,14 +2323,15 @@ class ConvCacheLog:
         return dict(self.state)
 
 
-def print_banner(cfg: dict) -> None:
+def print_banner(cfg: dict, *, offline: bool = False) -> None:
     """PhorelStrata's logo and version, as the engine itself prints them; the engine's own output goes to its log."""
     exe = Path(str(cfg.get("exe") or ""))
     if exe.stem.lower() != "phorelstrata":
         return
     try:
-        out = subprocess.run([str(exe), "--version"], env=child_env(cfg), stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=10)
+        out = subprocess.run([str(exe), "--version"], env=child_env(cfg, offline=offline), stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+                             **windows_no_window_kwargs())
     except (OSError, subprocess.TimeoutExpired):
         return
     if out.returncode == 0:
@@ -23392,7 +23393,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         cfg = apply_vision_defaults(with_component_engine(cfg))
         _start_options.update(offline=a.offline, batch_telemetry=a.batch_telemetry)
         lazy = a.lazy or cfg.get("lazy_load") is True
-        print_banner(cfg)
+        print_banner(cfg, offline=a.offline)
         env = child_env(cfg, offline=a.offline)        # for the monitor's lines below; start_model() makes the engine's own
         # one start for the first model and for a switch to another: start_model()
         engine, vision, sampling_defaults, effort_end, groups = start_model(cfg, tok, lazy)
