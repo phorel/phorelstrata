@@ -27,6 +27,7 @@ SKIP = (".agents/", "engine/src/", "engine/include/", "engine/tests/", "engine/c
         "tools/squant/",                                # the Strata project's .strata quantizer ("Strata Quant"), as taken
         "docs/paper/", "docs/bench-results/", "docs/history/", "docs/release-notes-", "docs/COMMUNITY_BENCHMARKS.md",
         "docs/FAQ.md",
+        "launcher/",                                    # llmlauncher also starts RustingStrata, which it calls strata
         "terminal/serve/web/components.css")    # the Strata project's UI kit, copied byte for byte
 KINDS = (".md", ".py", ".html", ".js", ".css", ".bat", ".sh", ".yml", ".yaml")
 NAMES = ("Dockerfile",)

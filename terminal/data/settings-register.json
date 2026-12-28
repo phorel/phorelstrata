@@ -21806,6 +21806,42 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_LOAD_AHEAD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/load_ahead.cuh",
+     "line": 183,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/qwen4_gr_la.cuh",
+     "line": 159,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "README.md:96"
+   ],
+   "status": "default",
+   "owner": "kernels",
+   "note": "PhorelStrata: on RTX 20 cards (sm_75) the matrix-vector kernels ask for several rows of weights before the first product; bit-identical results. 0 turns it off; no effect on newer cards (engine/src/kernels/cuda/load_ahead.cuh)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_LOGITS_DUMP",
    "backends": [
     "cuda-hip",
@@ -37477,6 +37513,34 @@
    "status": "rollback",
    "owner": "poly",
    "note": "0: disable the grouped GPU MoE prompt prefill path (gemm_iq_i8_grouped) and run prompt routed experts on CPU (default on; engine/src/poly/nemochonk.cpp, docs/NEMOCHONK.md)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NEMO_RAM_KEEP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/nemochonk.cpp",
+     "line": 671,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "rollback",
+   "owner": "poly",
+   "note": "PhorelStrata: with --ram-experts-mib on Linux, NemoChonk keeps a RAM copy of only the least used quarter of the experts in VRAM. 0 brings back a locked copy of every one (engine/src/poly/nemochonk.cpp)",
    "retire_after": "",
    "retired_in": ""
   },

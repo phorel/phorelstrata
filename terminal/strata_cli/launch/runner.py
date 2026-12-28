@@ -524,7 +524,7 @@ def own_log_path(base: dict) -> str | None:
 #: same way strata_control/arg_layers.py keeps hand-edited engine options. Not here: "mtp" and drafting (the
 #: launcher decides those with --mtp and --drafting), "open_browser" (strata launch sets it itself), and
 #: "vram_reserve_mib" (an engine option that already survives as a flag in "args" with its "user_args" copy).
-WEB_SETTINGS_KEYS = ("reasoning_budget_tokens", "fit_max_tokens", "anthropic_thinking", "effort_position",
+WEB_SETTINGS_KEYS = ("reasoning_budget_tokens", "reasoning_wrap_up_tokens", "fit_max_tokens", "anthropic_thinking", "effort_position",
                      "aliases", "idle_unload_s", "lazy_load", "engine_silence_s", "api_monitor",
                      # PolyStrata's settings
                      "drop_oldest", "truncate_middle", "preserve_thinking", "switch_on_request",
