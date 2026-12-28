@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 424" width="1000" height="424" role="img" aria-label="NemoChonk writing speed in tokens per second: PolyStrata poly.18, default settings 16, PolyStrata poly.18, tuned for this PC 30, PhorelStrata 53">
+<rect width="1000" height="424" fill="#ffffff"/>
+<text x="32" y="44" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#191919">NemoChonk Nano 95B on an 8 GB graphics card</text>
+<text x="32" y="70" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#666666">Writing speed in tokens per second, higher is better. ISTA IQ2_S (34 GB file), 96K context.</text>
+<line x1="390.0" x2="390.0" y1="98" y2="356" stroke="#c2c2c2"/>
+<text x="390.0" y="376" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#666666" text-anchor="middle">0</text>
+<line x1="570.0" x2="570.0" y1="98" y2="356" stroke="#e7e7e7"/>
+<text x="570.0" y="376" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#666666" text-anchor="middle">20</text>
+<line x1="750.0" x2="750.0" y1="98" y2="356" stroke="#e7e7e7"/>
+<text x="750.0" y="376" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#666666" text-anchor="middle">40</text>
+<line x1="930.0" x2="930.0" y1="98" y2="356" stroke="#e7e7e7"/>
+<text x="930.0" y="376" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#666666" text-anchor="middle">60</text>
+<text x="32" y="126" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#191919">PolyStrata poly.18, default settings</text>
+<text x="32" y="145" font-family="JetBrains Mono,Consolas,DejaVu Sans Mono,monospace" font-size="11.5" fill="#666666">--max-context 96000</text>
+<path d="M390 124H528.2a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4H390z" fill="#8f8f8f"/>
+<text x="542.2" y="142" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#191919">16</text>
+<text x="32" y="210" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#191919">PolyStrata poly.18, tuned for this PC</text>
+<text x="32" y="229" font-family="JetBrains Mono,Consolas,DejaVu Sans Mono,monospace" font-size="11.5" fill="#666666">--threads 6 --kv q8_0 --vram-reserve-mib 340</text>
+<text x="32" y="245" font-family="JetBrains Mono,Consolas,DejaVu Sans Mono,monospace" font-size="11.5" fill="#666666">--prompt-batch 4096 --ram-experts-mib 0</text>
+<path d="M390 208H656.0a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4H390z" fill="#8f8f8f"/>
+<text x="670.0" y="226" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#191919">30</text>
+<text x="32" y="294" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#191919">PhorelStrata</text>
+<text x="32" y="313" font-family="JetBrains Mono,Consolas,DejaVu Sans Mono,monospace" font-size="11.5" fill="#666666">--threads 6 --kv q8_0 --vram-reserve-mib 340</text>
+<text x="32" y="329" font-family="JetBrains Mono,Consolas,DejaVu Sans Mono,monospace" font-size="11.5" fill="#666666">--prompt-batch 4096 --ram-experts-mib 17500</text>
+<path d="M390 292H859.4a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4H390z" fill="#257de0"/>
+<text x="873.4" y="310" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#191919">53</text>
+<text x="32" y="406" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#666666">RTX 2060 SUPER 8 GB, Ryzen 5 3600, 32 GB RAM, Linux. Same three prompts, 500-token answers. Middle result of the full runs (1, 4 and 5 runs).</text></svg>
