@@ -2,7 +2,7 @@
 
 // PhorelStrata's version and the logo it shows at a start. STRATA_VERSION stays the engine version the server
 // compares features by.
-#define PHORELSTRATA_VERSION "0.1.0"
+#define PHORELSTRATA_VERSION "0.2.0"
 
 inline constexpr const char* kPhorelstrataBanner = R"x(  @@@@@@@@@@@@@@@@
   @@@@@@@@@@@@@@@@@@
@@ -12,7 +12,7 @@ inline constexpr const char* kPhorelstrataBanner = R"x(  @@@@@@@@@@@@@@@@
   *****====**********    |  _/ ' \/ _ \ '_/ -_) |\__ \  _| '_/ _` |  _/ _` |
   ================       |_| |_||_\___/_| \___|_||___/\__|_| \__,_|\__\__,_|
   =======
-  -------                  local LLM inference for 6-12 GB GPUs
+  -------                  Fast local LLM inference with limited VRAM+RAM
   -------                  version )x" PHORELSTRATA_VERSION R"x(
   -------
 )x";
