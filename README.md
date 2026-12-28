@@ -1,13 +1,18 @@
-<h1 align="center">phorelstrata</h1>
+<img width="1600" height="385" alt="logo-dark" src="https://github.com/user-attachments/assets/8e9cfb0a-05d5-49d9-8e9b-fcb17701bebd" />
+<br>
+<br>
+<h1 align="center">A PolyStrata fork optimized for Turing (Nvidia 20xx) cards and other 6-12 GB VRAM cards</h1>
 
-A fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running Qwen4-35B-A3B, Mistral NemoChonk Nano
-and other MoE models on graphics cards with 6 to 12 GB of VRAM, where most of the model's experts stay in RAM.
+A fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running Qwen4-35B-A3B, Mistral NemoChonk Nano,
+Inkling 2 Mini, Gemma 4 and other MoE models on graphics cards with 6 to 12 GB of VRAM, where most of the model's
+experts stay in RAM.
 
 The main difference from PolyStrata is what it is tuned for: speed on NVIDIA Turing cards (RTX 20 series) and on PCs
 with little VRAM. The [table below](#speeds) shows what that gives on an 8 GB RTX 2060 SUPER.
 
 The work is on the `phorelstrata` branch, which
-last took in PolyStrata's changes on 26 December 2026. All credit for the engine goes to
+last took in PolyStrata's changes on 26 December 2026. After that, upstream changes are scanned and only implemented where
+they improve speed or functionality on Turing and 8 GB cards. All credit for the engine goes to
 [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata).
 
 ## Speeds
@@ -20,7 +25,6 @@ On an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linu
 | Qwen4-35B-A3B Unbound, with MTP | IQ4_XS | 128K | ~1150 | 102 |
 | NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 42 |
 | Inkling 2 Mini UD, with DSpark drafter | IQ4_XS | 96K | ~420 | 45 |
-
 
 Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 17K to
 36K for Inkling, 6K to 22K for ThinkingCap and 7.5K for Unbound. Inkling and both Qwen4 models ran with `--tail-skip` (6
@@ -54,6 +58,10 @@ to match, a 7K prompt went from about 40 to over 500 tokens/s, and 400-token ans
 PolyStrata poly.18. `--ram-experts-mib` now locks the experts this model really reads, so they are not read from the SSD
 again.
 
+When the model does not fit in RAM, the experts a layer misses are now read from the SSD together, and only the least
+used quarter of the experts in VRAM keep a copy in RAM. With memory limited to 18.5 GB, IQ2_XXS went from 17-19 to 25-30
+tokens/s. With enough RAM it makes no real difference.
+
 **Launcher**
 
 [`launcher/llmlauncher`](launcher/llmlauncher.md) is a terminal program for Linux that picks a model, sets it up and
@@ -64,6 +72,9 @@ suggests settings for it. Most of those are estimates.
 
 - An expert that leaves VRAM always keeps a copy in RAM. Before, it could be read back from the SSD in the middle of an
   answer.
+- The image encoder keeps 8-bit vision files at 8 bits on the CPU. NemoChonk's took 6.5 GB of RAM and now takes 2.0 GB,
+  with identical output.
+- NemoChonk can think before an answer that has to follow a JSON schema. Before, the schema also blocked the thinking.
 - When the driver refuses the memory for a prompt, the engine frees some of its expert cache and tries again instead of
   failing the request.
 
