@@ -279,9 +279,32 @@ private:
     // Such an expert stays on the card, in place of a cached one used less: the upload that computes it is the trade's.
     // The ones to give up (give_) got their copy in the mirror before, so the slot is free at once.
     void give_sync();
-    uint8_t* give_slot(int il, int e);   ///< the slot of a less used expert, now e's, or null
+    uint8_t* give_slot(int il, int e, int running);   ///< the slot of a less used expert, now e's, or null
     const int32_t* picked_ = nullptr;   ///< the running layer's experts
     size_t n_picked_ = 0;
+    // STRATA_NEMO_AHEAD=N, off by default: the next MoE layer's router on this layer's streams, before its mixer, and
+    // N of the missing experts it names go to the card while PCIe is idle.  Only the uploads are guessed: the layer's
+    // own router says which experts are computed.
+    static int ahead_most() {
+        static const int n = [] {
+            const char* v = std::getenv("STRATA_NEMO_AHEAD");
+            return v ? std::clamp(std::atoi(v), 0, 4) : 0;
+        }();
+        return n;
+    }
+    void ahead_route(int il);    ///< queues the next MoE layer's router
+    void ahead_upload(int il);   ///< waits for it and starts the uploads
+    void ahead_wait();
+    struct Ahead {
+        int e;
+        uint8_t* at;
+    };
+    std::vector<Ahead> ahead_;   ///< the running layer's, then the next one's
+    int ahead_il_ = -1, ahead_half_ = 0;
+    bool ahead_mine_ = false, ahead_flying_ = false;
+    uint8_t* ahead_buf_ = nullptr;
+    float *ahead_x_ = nullptr, *h_ahead_ = nullptr;
+    void *ahead_xq_ = nullptr, *ahead_ev_ = nullptr, *ahead_up_ev_ = nullptr;
     std::vector<std::vector<size_t>> give_;   ///< per trade class: cached experts with a copy, the least used last
     std::vector<size_t> give_want_;
     struct Copied {

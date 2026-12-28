@@ -1067,6 +1067,12 @@ bool Nemochonk::pin_build(const std::vector<std::pair<int, int>>& experts) {
         exp_st_ = st;
         ck(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming), "expert event");
         exp_ev_ = ev;
+        if (ahead_buf_) {
+            ck(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming), "next layer's router event");
+            ahead_ev_ = ev;
+            ck(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming), "experts ahead event");
+            ahead_up_ev_ = ev;
+        }
         if (out_st_) {
             own_trades_ = false;
             swap_half_ = 48;
@@ -1261,6 +1267,7 @@ void Nemochonk::pin_rank() {
 
 uint8_t* Nemochonk::mirror_make_room(int c) {
     if (pin_use_.empty()) return nullptr;
+    ahead_wait();
     for (int again = 0; again < 2; ++again) {
         if ((size_t) c < pin_cold_.size())
             for (auto& v = pin_cold_[(size_t) c]; !v.empty();) {
@@ -1277,7 +1284,7 @@ uint8_t* Nemochonk::mirror_make_room(int c) {
     return nullptr;
 }
 
-uint8_t* Nemochonk::give_slot(int il, int e) {
+uint8_t* Nemochonk::give_slot(int il, int e, int running) {
     const size_t ne = (size_t) n_expert_, k = (size_t) il * ne + (size_t) e;
     Layer& L = layers_[(size_t) il];
     if (give_.empty() || L.trade < 0 || coming_[k]) return nullptr;
@@ -1290,8 +1297,8 @@ uint8_t* Nemochonk::give_slot(int il, int e) {
             continue;
         }
         if (recent_[k] < recent_[o] + kGiveMin) return nullptr;
-        // the card reads the ones this layer picked from now on
-        if ((int) (o / ne) == il && std::find(picked_, picked_ + n_picked_, (int32_t) (o % ne)) != picked_ + n_picked_)
+        // the card reads the ones the running layer picked from now on
+        if ((int) (o / ne) == running && std::find(picked_, picked_ + n_picked_, (int32_t) (o % ne)) != picked_ + n_picked_)
             return nullptr;
         v.pop_back();
         L.slot[(size_t) e] = std::exchange(slot, nullptr);
@@ -1358,7 +1365,59 @@ void Nemochonk::give_sync() {
     }
 }
 
+void Nemochonk::ahead_route(int il) {
+    ahead_il_ = -1;
+    size_t nx = (size_t) il + 1;
+    while (nx < blocks_.size() && blocks_[nx].ffn != Ffn::kMoe) ++nx;
+    if (nx >= blocks_.size()) return;
+    const Block& N = blocks_[nx];
+    const Layer& M = layers_[nx];
+    if (!float_matrix(M.gate_inp.type) || M.gate_inp.scale != 1.0f || N.latent_down.type != kTypeQ8_0 ||
+        N.latent_down.scale != 1.0f)
+        return;
+    nemochonk::hc3_pre_norm(r_, fp(N.hc_attn_read), fp(M.attn_norm), fp(N.hc_moe_read), fp(N.ffn_pre_exp_norm), ahead_x_,
+                            ahead_x_ + n_embd_, nullptr, n_embd_, 1, rms_eps_, st_, ahead_xq_);
+    if (!nemochonk::decode_router_latent(M.gate_inp.p, M.gate_inp.type == kTypeBF16, N.latent_down.p, ahead_x_ + n_embd_,
+                                         ahead_xq_, ahead_x_ + 2 * (size_t) n_embd_, h_ahead_, n_embd_, n_expert_,
+                                         latent_, st_))
+        return;
+    ck(cudaEventRecord((cudaEvent_t) ahead_ev_, cs(st_)), "next layer's router");
+    ahead_il_ = (int) nx;
+}
+
+void Nemochonk::ahead_upload(int il) {
+    if (ahead_il_ < 0) return;
+    ck(cudaEventSynchronize((cudaEvent_t) ahead_ev_), "next layer's router");
+    const Layer& M = layers_[(size_t) ahead_il_];
+    const float* const bias = blocks_[(size_t) ahead_il_].probs_b.data();
+    static thread_local std::vector<std::pair<float, int>> top;
+    top.resize((size_t) n_expert_);
+    for (int e = 0; e < n_expert_; ++e) top[(size_t) e] = {-(1.0f / (1.0f + std::exp(-h_ahead_[e])) + bias[e]), e};
+    const int looked_at = std::min(4 * ahead_most(), n_expert_);
+    std::partial_sort(top.begin(), top.begin() + looked_at, top.end());
+    for (int k = 0; k < looked_at && (int) ahead_.size() < ahead_most(); ++k) {
+        const int e = top[(size_t) k].second;
+        const uint8_t* const from = M.slot[(size_t) e] ? nullptr : mirror(ahead_il_, e);
+        if (!from) continue;
+        uint8_t* to = give_slot(ahead_il_, e, il);
+        // the other half of ahead_buf_ is the running layer's
+        if (!to) to = ahead_buf_ + ((size_t) (ahead_half_ * ahead_most()) + ahead_.size()) * assist_stride_;
+        ck(cudaMemcpyAsync(to, from, M.gu2() + M.d_bytes, cudaMemcpyHostToDevice, cs(assist_st_)), "expert ahead");
+        ahead_.push_back({e, to});
+    }
+    ahead_half_ ^= 1;
+    if (ahead_.empty()) return;
+    ck(cudaEventRecord((cudaEvent_t) ahead_up_ev_, cs(assist_st_)), "experts ahead");
+    ahead_flying_ = true;
+}
+
+// Before a slot of the mirror gets another expert, and between two passes: a wrong guess may still be on its way.
+void Nemochonk::ahead_wait() {
+    if (std::exchange(ahead_flying_, false)) ck(cudaEventSynchronize((cudaEvent_t) ahead_up_ev_), "experts ahead");
+}
+
 void Nemochonk::pin_sync() {
+    ahead_wait();
     if (!give_want_.empty()) give_sync();
     const size_t ne = (size_t) n_expert_;
     std::vector<PinFill> done;
@@ -1641,6 +1700,8 @@ void Nemochonk::alloc_caches() {
         h_dec_log_ = (float*) hmalloc(((size_t) n_expert_ + (size_t) latent_) * sizeof(float), "nemochonk router");
         h_dec_lat_ = h_dec_log_ + n_expert_;
         h_dec_cpu_ = (float*) hmalloc((size_t) latent_ * sizeof(float), "nemochonk cpu latent");
+        if (ahead_most() > 0)
+            h_ahead_ = (float*) hmalloc(((size_t) n_expert_ + (size_t) latent_) * sizeof(float), "nemochonk router ahead");
     }
     if (!h_prompt_in_ && latent_ > 0) {
         const size_t max_rows = (size_t) std::max({rows_, opt_.prompt_batch, kWinMaxRows});
@@ -1814,6 +1875,8 @@ Nemochonk::~Nemochonk() {
     basinkvs_.clear();
     basin_store_.reset();
     if (moe_ev_) cudaEventDestroy((cudaEvent_t) moe_ev_);
+    if (ahead_ev_) cudaEventDestroy((cudaEvent_t) ahead_ev_);
+    if (ahead_up_ev_) cudaEventDestroy((cudaEvent_t) ahead_up_ev_);
     if (exp_ev_) cudaEventDestroy((cudaEvent_t) exp_ev_);
     if (exp_st_) cudaStreamDestroy(cs(exp_st_));
     if (assist_ev_) cudaEventDestroy((cudaEvent_t) assist_ev_);
@@ -2079,6 +2142,11 @@ void Nemochonk::assign_scratch() {
             for (const Layer& L : layers_)
                 if (L.moe_cache) assist_stride_ = std::max(assist_stride_, (L.gu2() + L.d_bytes + kTail + 255) / 256 * 256);
             assist_buf_ = (uint8_t*) fb((size_t) kAssistMax * assist_stride_ / sizeof(float));
+            if (ahead_most() > 0) {
+                ahead_buf_ = (uint8_t*) fb(2 * (size_t) ahead_most() * assist_stride_ / sizeof(float));
+                ahead_x_ = fb(2 * (size_t) n_embd_ + (size_t) n_expert_ + (size_t) latent_);
+                ahead_xq_ = (void*) fb((kernels::native_q8_1_bytes(n_embd_) + 3) / 4);
+            }
         }
     }
 #endif
@@ -2468,6 +2536,10 @@ void Nemochonk::layer_head(Layer& L, int il, int n) {
                    "router and latent");
             }
             ck(cudaEventRecord((cudaEvent_t) moe_ev_, cs(st_)), "moe ready");
+            if (ahead_ev_) {
+                ahead_mine_ = ahead_il_ == il;
+                ahead_route(il);
+            }
             flush_gpu_queue(st_);
             if (use_dec_graph) {
                 // Segment B CUDA Graph for MoE GDP layers: quantize latent + full GDP mixer + hc3_write_ffn_norm +
@@ -2977,6 +3049,8 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
     Layer& L = layers_[(size_t) il];
     if (il < ram_last_il_) ram_sync();   // a new pass
     ram_last_il_ = il;
+    if (n != 1) ahead_il_ = -1;
+    if (n != 1 || !ahead_mine_) ahead_.clear();
     const int pmode = nprof().mode;
     const bool ps = pmode == 1;
     const double moe_h0 = pmode ? nemo_now_ms() : 0.0;
@@ -3007,7 +3081,9 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
         if (pmode) nemo_prof_add(13, nemo_now_ms() - r0);
         int32_t cid[64];
         float cw[64];
-        int nc = 0;
+        int nc = 0, n_ahead = 0;
+        const uint8_t* ahead_at[64];
+        float ahead_w[64];
         dec_cpu_.clear();
         for (int k = 0; k < n_used_; ++k) {
             const int e = dec_ids_[(size_t) k];
@@ -3016,7 +3092,12 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
             const size_t ui = (size_t) il * (size_t) n_expert_ + (size_t) e;
             if (ui < use_.size()) ++use_[ui];
             if (n_swap_ > 0 && ui < recent_.size()) recent_[ui] += 1.f;
-            if (L.slot[(size_t) e]) {
+            const auto up = std::find_if(ahead_.begin(), ahead_.end(), [&](const Ahead& a) { return a.e == e; });
+            if (up != ahead_.end()) {
+                ahead_at[n_ahead] = up->at;
+                ahead_w[n_ahead++] = w;
+                ++stats_.gpu_experts;
+            } else if (L.slot[(size_t) e]) {
                 cid[nc] = e;
                 cw[nc] = w;
                 ++nc;
@@ -3043,6 +3124,8 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
         const double g0 = pmode ? nemo_now_ms() : 0.0;
         const uint8_t* cw_at[64];
         for (int j = 0; j < nc; ++j) cw_at[j] = L.slot[(size_t) cid[j]];
+        for (int j = 0; j < n_ahead; ++j) cw_at[nc] = ahead_at[j], cw[nc++] = ahead_w[j];
+        ahead_.clear();
         // experts first..first + n - 1 of cw_at on the card, their outputs in the same rows of dec_out_
         // They need nothing of the mixer: beside it, on their own stream.
         void* const est = exp_st_ ? exp_st_ : st_;
@@ -3096,7 +3179,7 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                 const CpuExpert& c = dec_cpu_[i];
                 const uint8_t* const g = (const uint8_t*) c.gate;
                 if (g >= L.exp_gate && g < L.exp_gate + (size_t) n_expert_ * L.gu_stride) continue;   // not in the mirror
-                uint8_t* to = give_slot(il, c.id);
+                uint8_t* to = give_slot(il, c.id, il);
                 if (!to) to = assist_buf_ + (size_t) na * assist_stride_;
                 ck(cudaMemcpyAsync(to, g, L.gu2() + L.d_bytes, cudaMemcpyHostToDevice, cs(assist_st_)), "missed expert");
                 cw_at[nc + na] = to;
@@ -3113,12 +3196,19 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
             try {
                 if (split_) (void) cudaSetDevice(device_);
                 if (exp_st_) kernels::native_quantize_q8_1(dec_rl_lat_ + n_expert_, xq_exp_, latent_, 1, exp_st_);
-                on_card(0, n_cached);
+                const int here = n_ahead > 0 && cudaEventQuery((cudaEvent_t) ahead_up_ev_) != cudaSuccess
+                                     ? n_cached - n_ahead : n_cached;
+                on_card(0, here);
+                if (here < n_cached) {
+                    ck(cudaStreamWaitEvent(cs(est), (cudaEvent_t) ahead_up_ev_, 0), "experts ahead");
+                    on_card(here, n_cached - here);
+                }
                 if (na > 0) {
                     ck(cudaStreamWaitEvent(cs(est), (cudaEvent_t) assist_ev_, 0), "missed experts");
                     on_card(n_cached, na);
                 }
                 if (exp_st_) ck(cudaEventRecord((cudaEvent_t) exp_ev_, cs(exp_st_)), "experts");
+                if (ahead_ev_) ahead_upload(il);
             } catch (...) {
                 failed = std::current_exception();
             }
@@ -3134,6 +3224,7 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
         }
         const double c0 = pmode ? nemo_now_ms() : 0.0;
         const bool cpu_any = !dec_cpu_.empty();
+        if (ahead_ev_ && nc == 0) ahead_upload(il);   // no launch()
         if (cpu_any) {
             // Flush WDDM user-mode command buffer so mixer + shared + cached GPU experts run concurrently with CPU.
             flush_gpu_queue(st_);
@@ -3332,7 +3423,7 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                 if ((int) at.size() >= most) break;
                 const uint8_t* const m = mirror(il, e);
                 if (!m) continue;
-                uint8_t* to = give_slot(il, e);
+                uint8_t* to = give_slot(il, e, il);
                 if (!to) to = assist_buf_ + at.size() * assist_stride_;
                 ck(cudaMemcpyAsync(to, m, L.gu2() + L.d_bytes, cudaMemcpyHostToDevice, cs(assist_st_)), "missed expert");
                 at.push_back({e, to});
