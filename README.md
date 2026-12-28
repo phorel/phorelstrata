@@ -3,9 +3,9 @@
 <br>
 <h1 align="center">A highly optimized inference engine that runs MoE models at high speeds on hardware with limited VRAM and RAM.</h1>
 
-PhorestStrata is a fork of Strata that is able to run relatively large MoE models like Mistral NemoChonk 90B A7B and Qwen 4 35B A4B, on hardware with limited VRAM and RAM. 
+PhorestStrata is a fork of Strata that has been highly optimized for systems with limited VRAM and limited RAM, using predictive loading and offloading and minimal weight states. It also has optimized code for Turing cards. PhorelStrata runs many MoE models but contains especially optimized code for Mistral NemoChonk 90B A7B and Qwen 4 35B A4B.
 
-It is optimized to get optimal speeds when the model doesn't fit in VRAM and even if it doesnt fit in VRAM. The wait-states are minimized, and predictors are used to move experts in and out of memory intelligently, to minimize speed reduction when the model overflows to SSD. It also keeps a much more stable speed when the system runs out of available RAM.
+PhorelStrata is designed to get optimal speeds when the model doesn't fit in VRAM and even if it doesnt fit in VRAM. When RAM runs low, the engine intelligently uses the SSD, without the speeds plummeting to a crawl. The wait-states are minimized, and predictors are used to move experts in and out of memory intelligently, to minimize speed reduction when the model overflows to SSD. It also keeps a much more stable speed when the system runs out of available RAM.
 PhorelStrata is specifically optimized for Mistral NemoChonk Nano where it gets 50-55t/s on a 2060s card with 8gig VRAM + 32gB DDR4 (ISTA IQ2_S). Also optimized for Qwen 4 35B where it gets speeds of 100-120t/s at IQ4 on the same hardware.
 
 It will run on any hardware supported by PolyStrata, but specific optimizations were made for Nvidia 20xx cards. The other optimizations like wait-state reductions still work on other hardware aswell. Any system that's relatively low on RAM will get better performance from the improved offloading methods that are used in PhorelStrata.
