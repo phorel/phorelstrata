@@ -1,23 +1,26 @@
 <img width="1600" height="385" alt="logo-dark" src="https://github.com/user-attachments/assets/8e9cfb0a-05d5-49d9-8e9b-fcb17701bebd" />
 <br>
 <br>
-<h1 align="center">A PolyStrata fork optimized for Turing (Nvidia 20xx) cards and other 6-12 GB VRAM cards</h1>
+<h1 align="center">A highly optimized inference engine that runs MoE models at high speeds on hardware with limited VRAM and RAM.</h1>
 
-A fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running Qwen4-35B-A3B, Mistral NemoChonk Nano,
-Inkling 2 Mini, Gemma 4 and other MoE models on graphics cards with 6 to 12 GB of VRAM, where most of the model's
-experts stay in RAM.
+PhorestStrata is a fork of PolyStrata that is able to run relatively large MoE models like Mistral NemoChonk 90B A7B and Qwen 4 35B A4B. It is optimized to get optimal speeds when the model doesn't fit in VRAM and even if it doesnt fit in VRAM. The wait-states are minimized, and predictors are used to move experts in and out of memory intelligently, to minimize speed reduction when the model overflows to SSD. It also keeps a much more stable speed when the system runs out of available RAM.
+It is specifically optimized for Mistral NemoChonk Nano where it gets 50-55t/s on a 2060s card with 8gig VRAM + 32gB DDR4 (ISTA IQ2_S). Also optimized for Qwen 4 35B where it gets speeds of 120t/s at IQ4 on the same hardware.
 
-The main difference from PolyStrata is what it is tuned for: speed on NVIDIA Turing cards (RTX 20 series) and on PCs
-with little VRAM. The [table below](#speeds) shows what that gives on an 8 GB RTX 2060 SUPER.
+It will run on any hardware supported by PolyStrata, but specific optimizations were made for Nvidia 20xx cards. The other optimizations like wait-state reductions still work on other hardware aswell. Any system that's relatively low on RAM will get better performance from the improved offloading methods that are used in PhorelStrata.
 
-The work is on the `phorelstrata` branch, which
-last took in PolyStrata's changes on 26 December 2026. After that, upstream changes are scanned and only implemented where
-they improve speed or functionality on Turing and 8 GB cards. All credit for the engine goes to
-[PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata).
+Other models that work well on this hardware in Phorelstrata:
+- Inking 2 Mini
+- Gemma 4
+- Qwen 3.8 35B
+- Any MoE model, including ones normally too large for your VRAM+RAM
 
 ## Speeds
 
-On an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linux:
+
+<img width="1552" height="662" alt="image" src="https://github.com/user-attachments/assets/03af65e1-10a0-48ff-8511-51cf6edcefd2" />
+
+
+Measurements on an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linux:
 
 | Model | Quant | Context | Prompt (tokens/s) | Generation (tokens/s)* |
 |---|---|---|---|---|
