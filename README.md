@@ -24,6 +24,7 @@ Measurements on an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of R
 | Qwen4-35B-A3B ThinkingCap, with MTP | IQ4_XS | 128K | ~1070 | 115 |
 | Qwen4-35B-A3B Unbound, with MTP | IQ4_XS | 128K | ~1150 | 102 |
 | NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 59 |
+| NemoChonk Nano 95B A7B Preview (ISTA) | IQ3_XXS | 96K | ~550 | 44 |
 | Inkling 2 Mini UD, with DSpark drafter | IQ4_XS | 96K | ~420 | 45 |
 
 Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 17K to
