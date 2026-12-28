@@ -16,8 +16,8 @@ Other models that work well on this hardware in Phorelstrata:
 
 ## Speeds
 
+<img width="1552" height="662" alt="image" src="https://github.com/user-attachments/assets/66e58795-0a0b-4618-9643-f0c4421cbe03" />
 
-<img width="1552" height="662" alt="image" src="https://github.com/user-attachments/assets/03af65e1-10a0-48ff-8511-51cf6edcefd2" />
 
 
 Measurements on an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linux:
