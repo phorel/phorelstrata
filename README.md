@@ -1,14 +1,39 @@
 <img width="1600" height="385" alt="logo-dark" src="https://github.com/user-attachments/assets/8e9cfb0a-05d5-49d9-8e9b-fcb17701bebd" />
 <br>
 <br>
-<h1 align="center">A PolyStrata fork optimized for Turing (Nvidia 20xx) cards and other 6-12gB VRAM cards</h1>
+<h1 align="center">A PolyStrata fork optimized for Turing (Nvidia 20xx) cards and other 6-12 GB VRAM cards</h1>
 
-A fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata), optimized to run Qwen4-35B-A3B, Mistral NemoChonk Nano, Inkling 2 Mini, Gemma 4 and other MoE models faster on an
-8 GB graphics card, where most of the model's experts stay in RAM. It is specifically optimized for Nvidia 20xx series GPU's. It brings the tokens/second above 100 (around 120 t/s on Qwen4 35B IQ4 on a RTX 2060s when the prompt is long enough for the MTP drafter to do its work, a ~25% improvement over polystrata. It runs NemoChonk Nano at 40-45t/s in IQ2 quant on the same hardware, with a significant improvement in prefill speed compared to other Strata versions.
+A fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running Qwen4-35B-A3B, Mistral NemoChonk Nano,
+Inkling 2 Mini, Gemma 4 and other MoE models on graphics cards with 6 to 12 GB of VRAM, where most of the model's
+experts stay in RAM.
+
+The main difference from PolyStrata is what it is tuned for: speed on NVIDIA Turing cards (RTX 20 series) and on PCs
+with little VRAM. The [table below](#speeds) shows what that gives on an 8 GB RTX 2060 SUPER.
 
 The work is on the `phorelstrata` branch, which
-last took in PolyStrata's changes on 21 December 2026. After that, upstream changes are scanned and only implemented where they improve speed or functionality on Turing and 8gb cards. All credit for the engine goes to
+last took in PolyStrata's changes on 26 December 2026. After that, upstream changes are scanned and only implemented where
+they improve speed or functionality on Turing and 8 GB cards. All credit for the engine goes to
 [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata).
+
+## Speeds
+
+On an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of RAM under Linux:
+
+| Model | Quant | Context | Prompt (tokens/s) | Generation (tokens/s)* |
+|---|---|---|---|---|
+| Qwen4-35B-A3B ThinkingCap, with MTP | IQ4_XS | 128K | ~1070 | 115 |
+| Qwen4-35B-A3B Unbound, with MTP | IQ4_XS | 128K | ~1150 | 102 |
+| NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 42 |
+| Inkling 2 Mini UD, with DSpark drafter | IQ4_XS | 96K | ~420 | 45 |
+
+Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 17K to
+36K for Inkling, 6K to 22K for ThinkingCap and 7.5K for Unbound. Inkling and both Qwen4 models ran with `--tail-skip` (6
+for Inkling, 7 for ThinkingCap, 5 for Unbound), which is faster but may cost some accuracy. The Qwen4 models also ran
+with `--basinkv`. The card was mildly overclocked for Inkling and ThinkingCap.
+
+\* Typical speed. It varies with the length and kind of answer, how full the chat is, and what else the PC is doing.
+ThinkingCap's longer answers mostly ran at 105 to 130 tokens/s. NemoChonk slows to 37 at 67K tokens. Inkling starts
+slower and reaches 47 to 49 in long answers.
 
 ## What is different from PolyStrata
 
@@ -26,10 +51,30 @@ compared with the current PolyStrata release.
 | **Less work between steps**: fewer VRAM checks and faster sampling. | 95.1 → 97.5 |
 | **Expert cache** follows the text faster, the PCIe speed is measured on an awake link, and the MTP layer keeps its place in VRAM. | 80.2 → 83.1 |
 
+**NemoChonk Nano on RTX 20 cards**
+
+Prompts now run on the graphics card. Before, the engine ran all their experts on the CPU on these cards. With settings
+to match, a 7K prompt went from about 40 to over 500 tokens/s, and 400-token answers from 19-24 to 28-36, compared with
+PolyStrata poly.18. `--ram-experts-mib` now locks the experts this model really reads, so they are not read from the SSD
+again.
+
+When the model does not fit in RAM, the experts a layer misses are now read from the SSD together, and only the least
+used quarter of the experts in VRAM keep a copy in RAM. With memory limited to 18.5 GB, IQ2_XXS went from 17-19 to 25-30
+tokens/s. With enough RAM it makes no real difference.
+
+**Launcher**
+
+[`launcher/llmlauncher`](launcher/llmlauncher.md) is a terminal program for Linux that picks a model, sets it up and
+starts it, with PhorelStrata, llama.cpp or RustingStrata. It finds the installed engines, detects the PC's hardware and
+suggests settings for it. Most of those are estimates.
+
 **Stability**
 
 - An expert that leaves VRAM always keeps a copy in RAM. Before, it could be read back from the SSD in the middle of an
   answer.
+- The image encoder keeps 8-bit vision files at 8 bits on the CPU. NemoChonk's took 6.5 GB of RAM and now takes 2.0 GB,
+  with identical output.
+- NemoChonk can think before an answer that has to follow a JSON schema. Before, the schema also blocked the thinking.
 - When the driver refuses the memory for a prompt, the engine frees some of its expert cache and tries again instead of
   failing the request.
 
@@ -39,20 +84,23 @@ compared with the current PolyStrata release.
 - A decode attention kernel for RTX 20 cards.
 - The 15-token burst is used only at temperature 0, where it helps.
 - `STRATA_POLY_PLE` names one n-gram table for every Qwen4 quant, so it can be stored once or on another drive.
+- `reasoning_wrap_up_tokens` tells the model that its thinking budget is nearly used and lets it think a little longer
+  before it is cut off. Off by default, and its effect on answers has not been measured.
+- `--tail-skip` works for NemoChonk too. Off by default: it is faster, but its effect on quality has not been measured.
 - Qwen4's own reasoning-effort levels, including `xhigh`, work through the API.
 
 **Limits**
 
-- Only tested on the PC above. The other models may gain too, but their speed has not been measured. AMD, Intel, Mac
-  and Windows builds are untested.
+- Only tested on the PC above, with Qwen4, NemoChonk and Inkling measured for speed. Other models may gain too. AMD,
+  Intel, Mac and Windows builds are untested.
 - The new RTX 20 kernels do nothing on newer cards. `STRATA_LOAD_AHEAD=0` turns them off.
 - PolyStrata's installers and releases do not contain these changes: build the engine from the `phorelstrata` branch.
 
-The engine's 255 GPU regression checks pass on that PC. The license is unchanged: [MIT](LICENSE).
+The engine's GPU regression tests pass on that PC. The checks that need an RTX 30 or newer are skipped there. The license is unchanged: [MIT](LICENSE).
 
 ---
 
-*PolyStrata's own README follows.*
+*PolyStrata's own README follows. Its install steps and downloads are for PolyStrata, not for this fork.*
 
 <h1 align="center">PolyStrata</h1>
 

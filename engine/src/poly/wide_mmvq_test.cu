@@ -9,6 +9,7 @@
 //  4. Microbench speedup vs chunked 8-col native_mmvq on Qwen4 dense shapes (2048 -> 6144, 2048 -> 8192).
 #include "wide_mmvq.hpp"
 #include "strata/kernels/native_mmvq.hpp"
+#include "strata/kernels/pdl.hpp"
 #include "strata/quant/act.hpp"
 #include "strata/quant/fp16.hpp"
 
@@ -24,6 +25,24 @@
 #include <vector>
 
 namespace {
+
+struct PdlScopeGuard {
+    bool prev;
+    explicit PdlScopeGuard(bool enable) : prev(strata::kernels::pdl_scope()) {
+        strata::kernels::pdl_scope() = enable;
+    }
+    ~PdlScopeGuard() { strata::kernels::pdl_scope() = prev; }
+};
+
+struct FastWideGuard {
+    explicit FastWideGuard(int mode) { strata::poly::wide_mmvq::set_fast_wide_override(mode); }
+    ~FastWideGuard() { strata::poly::wide_mmvq::set_fast_wide_override(-1); }
+};
+
+struct WideFastN64Guard {
+    explicit WideFastN64Guard(int mode) { strata::poly::wide_mmvq::wide_fast_n64_override(mode); }
+    ~WideFastN64Guard() { strata::poly::wide_mmvq::wide_fast_n64_override(-1); }
+};
 
 int g_checks = 0;
 int g_failed = 0;
@@ -199,20 +218,29 @@ void run_parity_case(int type, int n_in, int n_out, int ncols, cudaStream_t st, 
     }
     const double rel_l2 = (ref_l2 > 0.0) ? std::sqrt(diff_l2 / ref_l2) : std::sqrt(diff_l2);
     const double abs_tol = (x_std > 1.0f) ? 2e-3 : 1e-4;
-    std::printf("[wide_mmvq] %-4s %4dx%-4d ncols=%2d off=%zu: bit_diffs=%d max_abs=%.3e rel_l2=%.3e\n",
-                type_name(type), n_out, n_in, ncols, w_align_off, bit_diffs, max_abs, rel_l2);
+    const bool fast_n32 = strata::poly::wide_mmvq::fast_wide_enabled();
+    const bool fast_n64 = strata::poly::wide_mmvq::wide_fast_n64_enabled();
+    std::printf("[wide_mmvq] %-4s %4dx%-4d ncols=%2d off=%zu fast_n32=%d fast_n64=%d: bit_diffs=%d max_abs=%.3e rel_l2=%.3e\n",
+                type_name(type), n_out, n_in, ncols, w_align_off, fast_n32 ? 1 : 0, fast_n64 ? 1 : 0,
+                bit_diffs, max_abs, rel_l2);
     expect(max_abs < abs_tol && rel_l2 < 1e-5, "wide_mmvq matches single-col native_mmvq");
-    if (ncols > 8 || type == 8) {
+    if (type == 8 || (ncols > 8 && !fast_n32 && !(fast_n64 && ncols > 32))) {
         expect(bit_diffs == 0, "wide_mmvq exact masked-MMA / 8blk Q8_0 is bit-exact vs single-col native_mmvq");
     }
 
     if (check_graph) {
+        ck(cudaMemsetAsync(d_xq, 0, xq_bytes, st), "zero xq");
         ck(cudaMemsetAsync(d_y_got, 0, y_bytes, st), "zero y_got");
         cudaGraph_t g = nullptr;
         cudaGraphExec_t exec = nullptr;
-        ck(cudaStreamBeginCapture(st, cudaStreamCaptureModeRelaxed), "begin capture");
-        const bool gl = strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y_got, n_in, n_out, ncols, st, true);
-        ck(cudaStreamEndCapture(st, &g), "end capture");
+        bool gl = false;
+        {
+            PdlScopeGuard pdl_guard(true);
+            ck(cudaStreamBeginCapture(st, cudaStreamCaptureModeRelaxed), "begin capture");
+            strata::kernels::native_quantize_q8_1(d_x, d_xq, n_in * ncols, 1, st);
+            gl = strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y_got, n_in, n_out, ncols, st, true);
+            ck(cudaStreamEndCapture(st, &g), "end capture");
+        }
         expect(gl, "wide_mmvq captured in CUDA Graph");
         ck(cudaGraphInstantiate(&exec, g, nullptr, nullptr, 0), "instantiate");
         ck(cudaGraphLaunch(exec, st), "graph launch");
@@ -220,7 +248,7 @@ void run_parity_case(int type, int n_in, int n_out, int ncols, cudaStream_t st, 
         std::vector<float> y_gr(y_got.size());
         ck(cudaMemcpy(y_gr.data(), d_y_got, y_bytes, cudaMemcpyDeviceToHost), "d2h graph");
         const bool gr_exact = (std::memcmp(y_gr.data(), y_got.data(), y_bytes) == 0);
-        std::printf("[wide_mmvq] %-4s ncols=%2d CUDA Graph parity: %s\n",
+        std::printf("[wide_mmvq] %-4s ncols=%2d CUDA Graph (PDL scope) parity: %s\n",
                     type_name(type), ncols, gr_exact ? "BIT-EXACT" : "DIFF");
         expect(gr_exact, "wide_mmvq CUDA Graph replay matches eager bit-for-bit");
         cudaGraphExecDestroy(exec);
@@ -286,12 +314,216 @@ void run_microbench(int type, int n_in, int n_out, int ncols, cudaStream_t st) {
     cudaFree(d_y);
 }
 
+void run_fast_n32_bench(int type, int n_in, int n_out, int ncols, cudaStream_t st) {
+    const size_t w_bytes = strata::quant::row_bytes(type, n_in) * static_cast<size_t>(n_out);
+    const size_t xq_row = strata::kernels::native_q8_1_bytes(n_in);
+    const size_t xq_bytes = static_cast<size_t>(ncols) * xq_row;
+    const size_t y_bytes = static_cast<size_t>(ncols) * static_cast<size_t>(n_out) * sizeof(float);
+
+    void *d_w = nullptr, *d_xq = nullptr;
+    float* d_y = nullptr;
+    ck(cudaMalloc(&d_w, w_bytes), "lm d_w");
+    ck(cudaMalloc(&d_xq, xq_bytes), "lm d_xq");
+    ck(cudaMalloc(&d_y, y_bytes), "lm d_y");
+    ck(cudaMemset(d_w, 0x11, w_bytes), "lm fill w");
+    ck(cudaMemset(d_xq, 0x01, xq_bytes), "lm fill xq");
+
+    cudaEvent_t e0, e1;
+    ck(cudaEventCreate(&e0), "lm e0");
+    ck(cudaEventCreate(&e1), "lm e1");
+    auto time_mode = [&](int mode) {
+        strata::poly::wide_mmvq::set_fast_wide_override(mode);
+        for (int i = 0; i < 5; ++i) {
+            (void) strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y, n_in, n_out, ncols, st, true);
+        }
+        ck(cudaStreamSynchronize(st), "lm warm");
+        const int iters = 30;
+        ck(cudaEventRecord(e0, st), "lm rec0");
+        for (int i = 0; i < iters; ++i) {
+            (void) strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y, n_in, n_out, ncols, st, true);
+        }
+        ck(cudaEventRecord(e1, st), "lm rec1");
+        ck(cudaEventSynchronize(e1), "lm sync");
+        float ms = 0.0f;
+        ck(cudaEventElapsedTime(&ms, e0, e1), "lm elapsed");
+        return (ms * 1000.0) / iters;
+    };
+
+    const double off_us = time_mode(0);
+    const double on_us = time_mode(1);
+    strata::poly::wide_mmvq::set_fast_wide_override(-1);
+    std::printf("[wide_mmvq] BENCH_FAST_N32 %-4s %6dx%-4d ncols=%2d: off=%.2f us  on=%.2f us  speedup=%.2fx\n",
+                type_name(type), n_out, n_in, ncols, off_us, on_us, off_us / on_us);
+
+    cudaEventDestroy(e0);
+    cudaEventDestroy(e1);
+    cudaFree(d_w);
+    cudaFree(d_xq);
+    cudaFree(d_y);
+}
+
+void run_fast_n64_vs_off(int type, int n_in, int n_out, int ncols, cudaStream_t st, bool check_graph,
+                         size_t w_align_off = 0, float x_mean = 0.0f, float x_std = 0.4f) {
+    std::mt19937 rng(7000 + type * 23 + ncols * 37 + n_in + n_out + int(w_align_off) * 19);
+    std::normal_distribution<float> w_dist(0.0f, 0.4f);
+    std::normal_distribution<float> x_dist(x_mean, x_std);
+
+    std::vector<float> hw(static_cast<size_t>(n_out) * n_in);
+    std::vector<float> hx(static_cast<size_t>(ncols) * n_in);
+    for (float& v : hw) v = w_dist(rng);
+    for (size_t i = 0; i < hx.size(); ++i) {
+        hx[i] = x_dist(rng);
+        if (x_std > 1.0f && (i % 97 == 0)) hx[i] *= 8.0f;
+    }
+
+    const size_t w_bytes = strata::quant::row_bytes(type, n_in) * static_cast<size_t>(n_out);
+    std::vector<uint8_t> hq(w_bytes);
+    quantize_host(type, hw.data(), hq.data(), n_out, n_in);
+
+    const size_t xq_row = strata::kernels::native_q8_1_bytes(n_in);
+    const size_t xq_bytes = static_cast<size_t>(ncols) * xq_row;
+    const size_t y_bytes = static_cast<size_t>(ncols) * static_cast<size_t>(n_out) * sizeof(float);
+
+    void *d_w_raw = nullptr, *d_xq = nullptr;
+    float *d_x = nullptr, *d_y_off = nullptr, *d_y_on = nullptr;
+    ck(cudaMalloc(&d_w_raw, w_bytes + w_align_off), "n64 d_w");
+    void* d_w = static_cast<uint8_t*>(d_w_raw) + w_align_off;
+    ck(cudaMalloc(&d_x, hx.size() * sizeof(float)), "n64 d_x");
+    ck(cudaMalloc(&d_xq, xq_bytes), "n64 d_xq");
+    ck(cudaMalloc(&d_y_off, y_bytes), "n64 d_y_off");
+    ck(cudaMalloc(&d_y_on, y_bytes), "n64 d_y_on");
+
+    ck(cudaMemcpy(d_w, hq.data(), w_bytes, cudaMemcpyHostToDevice), "n64 h2d w");
+    ck(cudaMemcpy(d_x, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice), "n64 h2d x");
+    strata::kernels::native_quantize_q8_1(d_x, d_xq, n_in * ncols, 1, st);
+
+    FastWideGuard n32_off(0);
+    bool launched_off = false, launched_on = false;
+    {
+        WideFastN64Guard n64_off(0);
+        launched_off = strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y_off, n_in, n_out, ncols, st, true);
+    }
+    {
+        WideFastN64Guard n64_on(1);
+        launched_on = strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y_on, n_in, n_out, ncols, st, true);
+    }
+    ck(cudaStreamSynchronize(st), "n64 sync");
+    expect(launched_off && launched_on, "wide_mmvq::run launches for both n64=0 and n64=1");
+
+    std::vector<float> y_off(static_cast<size_t>(ncols) * n_out);
+    std::vector<float> y_on(static_cast<size_t>(ncols) * n_out);
+    ck(cudaMemcpy(y_off.data(), d_y_off, y_bytes, cudaMemcpyDeviceToHost), "n64 d2h off");
+    ck(cudaMemcpy(y_on.data(), d_y_on, y_bytes, cudaMemcpyDeviceToHost), "n64 d2h on");
+
+    double max_abs = 0.0, ref_l2 = 0.0, diff_l2 = 0.0;
+    for (size_t i = 0; i < y_off.size(); ++i) {
+        const double d = std::fabs(static_cast<double>(y_on[i]) - static_cast<double>(y_off[i]));
+        if (d > max_abs) max_abs = d;
+        diff_l2 += d * d;
+        ref_l2 += static_cast<double>(y_off[i]) * static_cast<double>(y_off[i]);
+    }
+    const double rel_l2 = (ref_l2 > 0.0) ? std::sqrt(diff_l2 / ref_l2) : std::sqrt(diff_l2);
+    const double abs_tol = (x_std > 1.0f) ? 2e-3 : 1e-3;
+    std::printf("[wide_mmvq] N64 %-4s %4dx%-4d ncols=%2d off=%zu: max_abs=%.3e rel_l2=%.3e\n",
+                type_name(type), n_out, n_in, ncols, w_align_off, max_abs, rel_l2);
+    expect(max_abs < abs_tol && rel_l2 < 1e-4, "wide_fast_n64(1) matches wide_fast_n64(0)");
+
+    if (check_graph) {
+        WideFastN64Guard n64_on(1);
+        ck(cudaMemsetAsync(d_xq, 0, xq_bytes, st), "n64 zero xq");
+        ck(cudaMemsetAsync(d_y_on, 0, y_bytes, st), "n64 zero y_on");
+        cudaGraph_t g = nullptr;
+        cudaGraphExec_t exec = nullptr;
+        bool gl = false;
+        {
+            PdlScopeGuard pdl_guard(true);
+            ck(cudaStreamBeginCapture(st, cudaStreamCaptureModeRelaxed), "n64 begin capture");
+            strata::kernels::native_quantize_q8_1(d_x, d_xq, n_in * ncols, 1, st);
+            gl = strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y_on, n_in, n_out, ncols, st, true);
+            ck(cudaStreamEndCapture(st, &g), "n64 end capture");
+        }
+        expect(gl, "wide_fast_n64(1) captured in CUDA Graph");
+        ck(cudaGraphInstantiate(&exec, g, nullptr, nullptr, 0), "n64 instantiate");
+        ck(cudaGraphLaunch(exec, st), "n64 graph launch");
+        ck(cudaStreamSynchronize(st), "n64 graph sync");
+        std::vector<float> y_gr(y_on.size());
+        ck(cudaMemcpy(y_gr.data(), d_y_on, y_bytes, cudaMemcpyDeviceToHost), "n64 d2h graph");
+        const bool gr_exact = (std::memcmp(y_gr.data(), y_on.data(), y_bytes) == 0);
+        std::printf("[wide_mmvq] N64 %-4s ncols=%2d CUDA Graph (PDL scope) parity: %s\n",
+                    type_name(type), ncols, gr_exact ? "BIT-EXACT" : "DIFF");
+        expect(gr_exact, "wide_fast_n64(1) CUDA Graph replay matches eager bit-for-bit");
+        cudaGraphExecDestroy(exec);
+        cudaGraphDestroy(g);
+    }
+
+    cudaFree(d_w_raw);
+    cudaFree(d_x);
+    cudaFree(d_xq);
+    cudaFree(d_y_off);
+    cudaFree(d_y_on);
+}
+
+void run_fast_n64_bench(int type, int n_in, int n_out, int ncols, cudaStream_t st) {
+    const size_t w_bytes = strata::quant::row_bytes(type, n_in) * static_cast<size_t>(n_out);
+    const size_t xq_row = strata::kernels::native_q8_1_bytes(n_in);
+    const size_t xq_bytes = static_cast<size_t>(ncols) * xq_row;
+    const size_t y_bytes = static_cast<size_t>(ncols) * static_cast<size_t>(n_out) * sizeof(float);
+
+    void *d_w = nullptr, *d_xq = nullptr;
+    float* d_y = nullptr;
+    ck(cudaMalloc(&d_w, w_bytes), "lm64 d_w");
+    ck(cudaMalloc(&d_xq, xq_bytes), "lm64 d_xq");
+    ck(cudaMalloc(&d_y, y_bytes), "lm64 d_y");
+    ck(cudaMemset(d_w, 0x11, w_bytes), "lm64 fill w");
+    ck(cudaMemset(d_xq, 0x01, xq_bytes), "lm64 fill xq");
+
+    cudaEvent_t e0, e1;
+    ck(cudaEventCreate(&e0), "lm64 e0");
+    ck(cudaEventCreate(&e1), "lm64 e1");
+    FastWideGuard n32_on(1);
+    auto time_mode = [&](int mode) {
+        WideFastN64Guard n64_guard(mode);
+        for (int i = 0; i < 5; ++i) {
+            (void) strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y, n_in, n_out, ncols, st, true);
+        }
+        ck(cudaStreamSynchronize(st), "lm64 warm");
+        const int iters = 30;
+        ck(cudaEventRecord(e0, st), "lm64 rec0");
+        for (int i = 0; i < iters; ++i) {
+            (void) strata::poly::wide_mmvq::run(type, d_w, d_xq, d_y, n_in, n_out, ncols, st, true);
+        }
+        ck(cudaEventRecord(e1, st), "lm64 rec1");
+        ck(cudaEventSynchronize(e1), "lm64 sync");
+        float ms = 0.0f;
+        ck(cudaEventElapsedTime(&ms, e0, e1), "lm64 elapsed");
+        return (ms * 1000.0) / iters;
+    };
+
+    const double off_us = time_mode(0);
+    const double on_us = time_mode(1);
+    std::printf("[wide_mmvq] BENCH_FAST_N64 %-4s %6dx%-4d ncols=%2d: n32_off=%.2f us  n64_on=%.2f us  speedup=%.2fx\n",
+                type_name(type), n_out, n_in, ncols, off_us, on_us, off_us / on_us);
+
+    cudaEventDestroy(e0);
+    cudaEventDestroy(e1);
+    cudaFree(d_w);
+    cudaFree(d_xq);
+    cudaFree(d_y);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     bool run_bench = true;
+    bool run_lm_bench = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--no-bench") == 0) run_bench = false;
+        if (std::strcmp(argv[i], "--no-bench") == 0) {
+            run_bench = false;
+            run_lm_bench = false;
+        } else if (std::strcmp(argv[i], "--bench") == 0) {
+            run_bench = true;
+            run_lm_bench = true;
+        }
     }
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev <= 0) {
@@ -300,9 +532,10 @@ int main(int argc, char** argv) {
     }
     cudaDeviceProp prop{};
     ck(cudaGetDeviceProperties(&prop, 0), "props");
-    std::printf("wide_mmvq_test: GPU %s (sm_%d%d), supported=%d, fast_kq=%d\n",
+    std::printf("wide_mmvq_test: GPU %s (sm_%d%d), supported=%d, fast_kq=%d, fast_n32=%d, fast_n64=%d\n",
                 prop.name, prop.major, prop.minor, strata::poly::wide_mmvq::device_supported() ? 1 : 0,
-                fast_kq_enabled() ? 1 : 0);
+                fast_kq_enabled() ? 1 : 0, strata::poly::wide_mmvq::fast_wide_enabled() ? 1 : 0,
+                strata::poly::wide_mmvq::wide_fast_n64_enabled() ? 1 : 0);
     if (!strata::poly::wide_mmvq::device_supported()) {
         std::printf("wide_mmvq_test: device < sm_80; skipping wide MMA checks cleanly\n");
         return 0;
@@ -329,7 +562,111 @@ int main(int argc, char** argv) {
         run_parity_case(tp, 1024, 260, 15, st, false);
     }
 
-    // 3. Gemma 4 shapes (including odd nb=11 at n_in=2816, small nb=3 at n_in=768, unaligned w, biased/outlier x)
+    // 3. Wide-M fast unmasked tiled K-quant MMA (STRATA_POLY_WIDE_FAST_N32=1) across Q6_K, Q5_K, Q4_K
+    {
+        WideFastN64Guard n64_off(0);
+        const int kq_types[] = {14, 13, 12};
+        const int n32_cols[] = {3, 4, 8, 9, 10, 12, 15, 16, 17, 24, 31, 32, 33};
+        strata::poly::wide_mmvq::set_fast_wide_override(1);
+        expect(strata::poly::wide_mmvq::fast_wide_enabled(), "fast_wide_override(1) enables fast wide path");
+        for (int tp : kq_types) {
+            for (int nc : n32_cols) {
+                const bool graph_chk = (nc == 9 || nc == 16 || nc == 17 || nc == 32 || nc == 33);
+                run_parity_case(tp, 2048, 1024, nc, st, graph_chk);
+            }
+            // Non-multiple-of-16 n_out (250: NTILES=2 SM-saturation path for ncols>16; 4090: NTILES=4 path on <=256 SMs)
+            for (int nc : {8, 9, 15, 16, 17, 31, 32, 33}) {
+                run_parity_case(tp, 1024, 250, nc, st, nc == 16 || nc == 33);
+            }
+            for (int nc : {17, 24, 31, 32, 33}) {
+                run_parity_case(tp, 1024, 4090, nc, st, nc == 17 || nc == 32 || nc == 33);
+            }
+            // Odd nb (n_in=768, nb=3) across NTILES=1/2/4 boundaries
+            for (int nc : {8, 9, 16, 17, 32, 33}) {
+                run_parity_case(tp, 768, 250, nc, st, false);
+                run_parity_case(tp, 768, 4090, nc, st, nc == 33);
+            }
+            // Biased + outlier activations under fast_wide_override(1) (stresses Q4_K/Q5_K min-sum & Q8_1 scaling)
+            for (int nc : {9, 16, 24, 33}) {
+                run_parity_case(tp, 1024, 4096, nc, st, false, 0u, 2.5f, 3.5f);
+            }
+            // Unaligned weight pointer (4-byte aligned, non-16-byte aligned) for NTILES=2/4
+            for (int nc : {9, 16, 33}) {
+                run_parity_case(tp, 1024, 250, nc, st, false, 4u);
+                run_parity_case(tp, 1024, 4090, nc, st, false, 4u);
+            }
+        }
+        // Confirm override(0) restores bit-exact masked-MMA wide path
+        strata::poly::wide_mmvq::set_fast_wide_override(0);
+        expect(!strata::poly::wide_mmvq::fast_wide_enabled(), "fast_wide_override(0) disables fast wide path");
+        for (int tp : kq_types) {
+            run_parity_case(tp, 1024, 250, 16, st, false);
+            run_parity_case(tp, 1024, 250, 33, st, false);
+        }
+        strata::poly::wide_mmvq::set_fast_wide_override(-1);
+    }
+
+    // 3b. Wide-M 1-pass 64-col fast K-quant MMA (STRATA_POLY_WIDE_FAST_N64=1) across Q6_K, Q5_K, Q4_K
+    {
+        const char* kN64Env = "STRATA_POLY_WIDE_FAST_N64";
+        const char* n64_env = std::getenv(kN64Env);
+        const bool expect_n64_env = (n64_env != nullptr && n64_env[0] != '\0' && n64_env[0] != '0');
+        expect(strata::poly::wide_mmvq::wide_fast_n64_enabled() == expect_n64_env,
+               "wide_fast_n64_enabled() defaults OFF when STRATA_POLY_WIDE_FAST_N64 is unset");
+        {
+            WideFastN64Guard g_on(1);
+            expect(strata::poly::wide_mmvq::wide_fast_n64_enabled(), "wide_fast_n64_override(1) enables N64 path");
+        }
+        expect(strata::poly::wide_mmvq::wide_fast_n64_enabled() == expect_n64_env,
+               "WideFastN64Guard restores override(-1) on scope exit");
+        {
+            WideFastN64Guard g_off(0);
+            expect(!strata::poly::wide_mmvq::wide_fast_n64_enabled(), "wide_fast_n64_override(0) disables N64 path");
+        }
+        expect(strata::poly::wide_mmvq::wide_fast_n64_enabled() == expect_n64_env,
+               "WideFastN64Guard(0) restores override(-1) on scope exit");
+
+        const int kq_types[] = {14, 13, 12};
+        for (int tp : kq_types) {
+            // n_out=4096 (gx=256) guarantees NTILES=8 dispatch on all GPUs with <= 256 SMs.
+            for (int nc : {33, 48, 63, 64, 65}) {
+                run_fast_n64_vs_off(tp, 1024, 4096, nc, st, nc == 33 || nc == 48 || nc == 64);
+            }
+            // Non-multiple-of-16 n_out=4090 (gx=256 -> NTILES=8) and small n_out=250 (gx=16 -> SM-saturation fallback).
+            for (int nc : {33, 48, 64}) {
+                run_fast_n64_vs_off(tp, 1024, 4090, nc, st, nc == 64);
+            }
+            for (int nc : {33, 64}) {
+                run_fast_n64_vs_off(tp, 1024, 250, nc, st, false);
+                run_fast_n64_vs_off(tp, 768, 4090, nc, st, false);  // odd nb=3
+            }
+            // Biased + outlier activations (stresses i2f_fast domain safety & Q4_K/Q5_K min-sum)
+            for (int nc : {33, 48, 64}) {
+                run_fast_n64_vs_off(tp, 1024, 4096, nc, st, false, 0u, 2.5f, 3.5f);
+            }
+            // Unaligned weight pointer (4-byte aligned, non-16-byte aligned) under NTILES=8
+            run_fast_n64_vs_off(tp, 1024, 4090, 64, st, false, 4u);
+        }
+        // Single-col native_mmvq reference parity under wide_fast_n64_override(1) and bit-exact restore under (0)
+        {
+            FastWideGuard n32_off(0);
+            WideFastN64Guard n64_on(1);
+            for (int tp : kq_types) {
+                for (int nc : {33, 48, 64}) {
+                    run_parity_case(tp, 1024, 4096, nc, st, nc == 64);
+                }
+            }
+        }
+        {
+            FastWideGuard n32_off(0);
+            WideFastN64Guard n64_off(0);
+            for (int tp : kq_types) {
+                run_parity_case(tp, 1024, 4096, 64, st, false);
+            }
+        }
+    }
+
+    // 4. Gemma 4 shapes (including odd nb=11 at n_in=2816, small nb=3 at n_in=768, unaligned w, biased/outlier x)
     const int gemma_shapes[][2] = {
         {2816, 2816},
         {2816, 2048},
@@ -354,13 +691,19 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 4. Microbench on Qwen4 dense shapes (2048 -> 6144)
+    // 5. Microbench on Qwen4 dense shapes (2048 -> 6144) and LM head (2048 -> 248320 Q6_K under --bench)
     if (run_bench) {
         for (int tp : types) {
             for (int nc : {4, 8, 12, 16}) {
                 run_microbench(tp, 2048, 6144, nc, st);
             }
         }
+    }
+    if (run_lm_bench) {
+        for (int nc : {8, 16, 32}) {
+            run_fast_n32_bench(14, 2048, 248320, nc, st);
+        }
+        run_fast_n64_bench(14, 2048, 248320, 64, st);
     }
 
     cudaStreamDestroy(st);

@@ -1,0 +1,25 @@
+{#- Terse block for NemoChonk. The terse text is by Peculiar Ragdoll, from the Qwen4 Sharp chat template (v1.0.0,
+    Apache-2.0): https://huggingface.co/peculiar-ragdoll/Qwen-Sharp-Chat-Templates
+    Changed here: only the terse block, reworked to go in front of NemoChonk's own chat template. The launcher does that
+    (NemoChonk template = terse). The text is appended to the last leading system message, or sent as a system message
+    when the client sends none. chat_template_kwargs.terse=false turns it off for a request. -#}
+{%- if terse is not defined or terse is none or terse -%}
+    {%- set terse_text = 'Answer directly, after thinking. Lead with the answer, then only what it needs to be correct and usable.' + '\n' + "Never: open with preamble or pleasantries; restate the question; add filler transitions; hedge with niceties; or repeat a point you've already made.\nAlways: keep essential steps, caveats, uncertainties, and specifics — never drop correctness or a needed warning for brevity. Keep the final answer lean. Use the least structure that conveys it (plain prose when short; lists or code only when they earn their place). If genuinely uncertain, say so and explain why — never omit uncertainty for the sake of brevity.\nIf a user request is genuinely ambiguous, ask a sharp question, don't guess." -%}
+    {%- set tns = namespace(n=0, head=true) -%}
+    {%- for m in messages -%}
+        {%- if tns.head and m.role == 'system' -%}{%- set tns.n = loop.index -%}{%- else -%}{%- set tns.head = false -%}{%- endif -%}
+    {%- endfor -%}
+    {%- if tns.n == 0 -%}
+        {%- set messages = [{'role': 'system', 'content': terse_text}] + (messages | list) -%}
+    {%- else -%}
+        {%- set sys = messages[tns.n - 1] -%}
+        {%- if not sys.content -%}
+            {%- set text = terse_text -%}
+        {%- elif sys.content is string -%}
+            {%- set text = sys.content + '\n\n' + terse_text -%}
+        {%- else -%}
+            {%- set text = (sys.content | list) + [{'type': 'text', 'text': '\n\n' + terse_text}] -%}
+        {%- endif -%}
+        {%- set messages = (messages | list)[:tns.n - 1] + [dict(sys, content=text)] + (messages | list)[tns.n:] -%}
+    {%- endif -%}
+{%- endif -%}

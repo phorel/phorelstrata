@@ -20,6 +20,7 @@
 
 #include "poly_tree.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -37,11 +38,29 @@ public:
     static constexpr int kLandingRows = kMaxRows;
 #endif
     static constexpr int kMaxDrafts = 7;    ///< max drafted tokens per round
+#if defined(STRATA_GPU_METAL)
+    static constexpr int kMaxBatchSlots = 65;    ///< max independent per-sequence KV ring slots (slot 0 + lazy 1..64)
+    static constexpr int kMaxBatchReqs = 64;     ///< max simultaneous sequences per draft_batch() call (R256 opt-in; 16 for R64; 8 when off)
+    static constexpr int kBatchLandingRows = 256; ///< device tap landing rows for batch verify (R256 opt-in; 64 for R64; 32 when off)
+#else
+    static constexpr int kMaxBatchSlots = 8;
+    static constexpr int kMaxBatchReqs = 8;     ///< max simultaneous sequences per draft_batch() call
+    static constexpr int kBatchLandingRows = 32; ///< device tap landing rows for batch verify (sum of seq windows)
+#endif
     static constexpr int kRing = 2064;      ///< KV ring slots per layer (2048 sliding window + 16 slack)
     static constexpr int kTopK = 16;        ///< candidate selector top-k
 
+    /// One sequence's request in a multi-sequence `draft_batch()` call.
+    struct BatchSlotReq {
+        int slot = 0;         ///< KV ring slot index in [0, kMaxBatchSlots)
+        int row_off = 0;      ///< starting row offset in batch_taps_dev (used when n_new > 0)
+        int n_new = 0;        ///< number of new accepted context rows to ingest [0..kMaxRows]
+        int64_t pos0 = 0;     ///< starting sequence position of those n_new rows (anchor pos = pos0 + n_new)
+        int32_t anchor = 0;   ///< anchor token ID for the new draft block
+    };
+
     enum class WeightQuant {
-        kAuto = 0,   ///< default: respects STRATA_POLY_DF2_QUANT (bf16/q8_0/q4_0), else kQ8_0
+        kAuto = 0,   ///< default: respects STRATA_POLY_DF2_QUANT (bf16/q8_0/q4_0), else backend/tier default
         kBF16 = 1,   ///< native BF16 weights (Tensor Core m16n8k16 on sm_80+, FP32 fallback on HIP/older)
         kQ8_0 = 2,   ///< GPU-quantized tiled Q8_0 weights (dp4a / INT8 TC m16n8k32)
         kQ4_0 = 3,   ///< GPU-quantized tiled Q4_0 weights (dp4a / INT8 TC m16n8k32)
@@ -185,8 +204,6 @@ public:
     bool draft_launch(const float* taps_dev, int n_new, int64_t pos0, int32_t anchor, std::string& err);
     bool draft_finish(int32_t* drafts, float* probs, std::string& err);
 
-    static constexpr int kMaxBatchSlots = 8;
-
     /// One concurrent slot's request inside a batched Metal `draft_slots()` call.
     struct SlotDraftItem {
         int slot = 0;                ///< ring slot index in [0, n_slot_rings())
@@ -213,12 +230,58 @@ public:
     };
 
 #if defined(STRATA_GPU_METAL)
-    /// Allocate contiguous multi-slot KV rings (`n_slots` in 1..kMaxBatchSlots+1; slot 0 aliases the default ring).
+    /// Allocate contiguous multi-slot KV rings (`n_slots` in 1..16; slot 0 aliases the default ring).
     bool init_slot_rings(int n_slots, std::string& err);
     int n_slot_rings() const;
     void reset_slot(int slot);
     bool copy_slot_ring(int from_slot, int to_slot, std::string& err);
+    size_t slot_ring_bytes() const;
+    bool save_slot_ring_host(int slot, void* host_dst, int32_t& epoch_out, std::string& err);
+    bool load_slot_ring_host(int slot, const void* host_src, int32_t epoch_in, std::string& err);
     bool context_slot(int slot, const float* taps_dev, int64_t n, int64_t pos0, std::string& err);
+    /// Copy KV ring & epoch state from `from_slot` to `to_slot` (lazily allocating `to_slot` if > 0).
+    bool copy_slot(int from_slot, int to_slot, std::string& err);
+    /// Batched variant of copy_slot(): when `src_empty == true`, resets owned `to_slots` (0 blits, 0 allocs);
+    /// otherwise allocates missing `to_slots`, enqueues all D2D copies on `cs`, and synchronizes once.
+    bool copy_slot_many(int from_slot, const std::vector<int>& to_slots, bool src_empty, std::string& err);
+    /// Rewind/truncate a slot's logical context position (clamps CoW shared-prefix split if attached).
+    void truncate_slot(int slot, int64_t pos);
+    /// Materialize a CoW shared-prefix view into `slot`'s private KV ring on demand (no-op if not CoW).
+    bool materialize_slot(int slot, std::string& err);
+    /// Diagnostics / unit tests: shared-prefix CoW refcount held by `slot` (0 if none).
+    int debug_slot_cow_use_count(int slot) const;
+    /// Diagnostics / unit tests: true when `slot` has an allocated private KV ring (`slot == 0` or lazily allocated).
+    bool debug_slot_has_private_ring(int slot) const;
+    /// Diagnostics / unit tests: CoW shared-prefix split boundary `pfx_s` for `slot` (0 if none).
+    int32_t debug_slot_cow_pfx_s(int slot) const;
+    /// Asynchronously enqueue `n` context rows into `slot`'s KV ring on `stream()` without syncing between slots
+    /// or touching shared `h_meta` (uses per-slot device epoch + `ctx_batch` chunking).
+    /// Call `flush_async()` once after enqueueing a wave; `context_wait()` / `draft_batch()` synchronizes before use.
+    bool context_slot_async(int slot, const float* taps_dev, int64_t n, int64_t pos0, std::string& err);
+    /// Submit queued async context work on `stream()` immediately without blocking the host.
+    void flush_async();
+    /// Single-sequence draft against `slot`'s KV ring (delegates to cached single-slot path when slot == 0).
+    bool draft_slot(int slot, const float* taps_dev, int n_new, int64_t pos0, int32_t anchor,
+                    int32_t* drafts, float* probs, std::string& err);
+    /// Lazily allocated [batch_landing_rows()][n_taps * N] device tap landing buffer for concurrent batch verify.
+    float* batch_landing(std::string& err);
+    int batch_landing_rows() const;
+    /// Single-sync batched draft across `n_reqs` (1..kMaxBatchReqs) distinct slots: ingests each slot's newly
+    /// accepted taps from `batch_taps_dev[req.row_off .. + req.n_new)` and drafts all `n_reqs` blocks together.
+    bool draft_batch(const float* batch_taps_dev, const BatchSlotReq* reqs, int n_reqs,
+                     int32_t* drafts_out, float* probs_out, int stride_drafts, std::string& err,
+                     int max_drafts_override = 0);
+    /// Single-sync batched mini-tree draft (M in [4, 6], max_width in [1, 2], max_branch_nodes <= 2)
+    /// across `n_reqs` (1..kMaxBatchReqs) distinct slots without mutating tree_mode().
+    bool draft_batch_mini_tree(const float* batch_taps_dev, const BatchSlotReq* reqs, int n_reqs,
+                               int tree_m, int max_width, float tree_temp, float depth_decay,
+                               int32_t* drafts_out, float* probs_out, int stride_drafts,
+                               int* counts_out, PolyTreeSpec* trees_out, std::string& err,
+                               int max_drafts_override = 0);
+    /// Launch async speculative batch Step A context commit on dedicated `commit_cs` stream once `ev_after`
+    /// fires, reading contiguous `batch_taps_dev[0..total_ctx-1]` directly into per-slot KV rings.
+    bool commit_batch_after(void* ev_after, const float* batch_taps_dev, const BatchSlotReq* reqs, int n_reqs,
+                            std::string& err);
     /// Batched multi-slot context ingest + block forward + LM head + selector (reads all weights ONCE across `n_items` slots).
     bool draft_slots(const SlotDraftItem* items, int n_items, int ndraft_req, std::string& err);
     bool ensure_slot_rings(int, std::string& err) {
@@ -240,6 +303,49 @@ public:
 #elif !defined(STRATA_GPU_SYCL)
     bool init_slot_rings(int, std::string& err) { err = "dflash2_poly: multi-slot rings Metal-only"; return false; }
     int n_slot_rings() const { return num_slot_rings(); }
+    bool copy_slot(int, int, std::string& err) {
+        err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
+        return false;
+    }
+    bool copy_slot_many(int from_slot, const std::vector<int>& to_slots, bool src_empty, std::string& err) {
+        if (src_empty) {
+            for (int to : to_slots) {
+                if (to != from_slot) reset_slot(to);
+            }
+            return true;
+        }
+        for (int to : to_slots) {
+            if (to == from_slot) continue;
+            if (!copy_slot(from_slot, to, err)) return false;
+        }
+        return true;
+    }
+    bool context_slot_async(int slot, const float* taps_dev, int64_t n, int64_t pos0, std::string& err) {
+        return context_slot(slot, taps_dev, n, pos0, err);
+    }
+    void flush_async() {}
+    bool draft_slot(int, const float*, int, int64_t, int32_t, int32_t*, float*, std::string& err) {
+        err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
+        return false;
+    }
+    float* batch_landing(std::string& err) {
+        err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
+        return nullptr;
+    }
+    int batch_landing_rows() const { return kBatchLandingRows; }
+    bool draft_batch(const float*, const BatchSlotReq*, int, int32_t*, float*, int, std::string& err, int = 0) {
+        err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
+        return false;
+    }
+    bool draft_batch_mini_tree(const float*, const BatchSlotReq*, int, int, int, float, float,
+                               int32_t*, float*, int, int*, PolyTreeSpec*, std::string& err, int = 0) {
+        err = "dflash2_poly: multi-slot batch mini-tree draft not implemented on this backend";
+        return false;
+    }
+    bool commit_batch_after(void*, const float*, const BatchSlotReq*, int, std::string& err) {
+        err = "dflash2_poly: multi-slot batch early commit not implemented on this backend";
+        return false;
+    }
     bool draft_slots(const SlotDraftItem*, int, int, std::string& err) {
         err = "dflash2_poly: SlotDraftItem draft_slots Metal-only";
         return false;
@@ -250,6 +356,9 @@ public:
     int active_slot() const;
     void reset_slot(int slot);
     bool copy_slot_ring(int from_slot, int to_slot, std::string& err);
+    size_t slot_ring_bytes() const;
+    bool save_slot_ring_host(int slot, void* host_dst, int32_t& epoch_out, std::string& err);
+    bool load_slot_ring_host(int slot, const void* host_src, int32_t epoch_in, std::string& err);
     bool context_slot(int slot, const float* taps_dev, int64_t n, int64_t pos0, std::string& err);
     float* batch_taps(std::string& err);
     bool can_draft_slots(const BatchSlotItem* items, int n_items) const;
@@ -257,6 +366,49 @@ public:
 #else
     bool init_slot_rings(int, std::string& err) { err = "dflash2_poly: multi-slot rings not implemented on SYCL"; return false; }
     int n_slot_rings() const { return 1; }
+    bool copy_slot(int, int, std::string& err) {
+        err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
+        return false;
+    }
+    bool copy_slot_many(int from_slot, const std::vector<int>& to_slots, bool src_empty, std::string& err) {
+        if (src_empty) {
+            for (int to : to_slots) {
+                if (to != from_slot) reset_slot(to);
+            }
+            return true;
+        }
+        for (int to : to_slots) {
+            if (to == from_slot) continue;
+            if (!copy_slot(from_slot, to, err)) return false;
+        }
+        return true;
+    }
+    bool context_slot_async(int slot, const float* taps_dev, int64_t n, int64_t pos0, std::string& err) {
+        return context_slot(slot, taps_dev, n, pos0, err);
+    }
+    void flush_async() {}
+    bool draft_slot(int, const float*, int, int64_t, int32_t, int32_t*, float*, std::string& err) {
+        err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
+        return false;
+    }
+    float* batch_landing(std::string& err) {
+        err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
+        return nullptr;
+    }
+    int batch_landing_rows() const { return kBatchLandingRows; }
+    bool draft_batch(const float*, const BatchSlotReq*, int, int32_t*, float*, int, std::string& err, int = 0) {
+        err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
+        return false;
+    }
+    bool draft_batch_mini_tree(const float*, const BatchSlotReq*, int, int, int, float, float,
+                               int32_t*, float*, int, int*, PolyTreeSpec*, std::string& err, int = 0) {
+        err = "dflash2_poly: multi-slot batch mini-tree draft not implemented on this backend";
+        return false;
+    }
+    bool commit_batch_after(void*, const float*, const BatchSlotReq*, int, std::string& err) {
+        err = "dflash2_poly: multi-slot batch early commit not implemented on this backend";
+        return false;
+    }
     bool draft_slots(const SlotDraftItem*, int, int, std::string& err) {
         err = "dflash2_poly: draft_slots not implemented on SYCL";
         return false;
@@ -271,6 +423,15 @@ public:
     void reset_slot(int slot) { if (slot == 0) reset(); }
     bool copy_slot_ring(int, int, std::string& err) {
         err = "dflash2_poly: copy_slot_ring not implemented on this backend";
+        return false;
+    }
+    size_t slot_ring_bytes() const { return 0; }
+    bool save_slot_ring_host(int, void*, int32_t&, std::string& err) {
+        err = "dflash2_poly: save_slot_ring_host not implemented on this backend";
+        return false;
+    }
+    bool load_slot_ring_host(int, const void*, int32_t, std::string& err) {
+        err = "dflash2_poly: load_slot_ring_host not implemented on this backend";
         return false;
     }
     bool context_slot(int slot, const float* taps_dev, int64_t n, int64_t pos0, std::string& err) {
@@ -333,6 +494,20 @@ public:
     void set_tree_mode(bool, float = 1.0f, float = 0.96f, int = 4) {}
     bool tree_mode() const { return false; }
     const PolyTreeSpec* last_tree() const { return nullptr; }
+#endif
+
+#if defined(STRATA_GPU_METAL)
+    /// Opt-in B<=16 Apple10 solo speculative tree selector (STRATA_METAL_TREE_VERIFY=1; greedy T=0).
+    void set_tree16_mode(bool on, int max_nodes = 8, float temp = 1.0f, float depth_decay = 0.96f, int max_width = 3,
+                         int width_d0 = 0, int width_d1 = 0, int width_d2 = 0, int off_spine_permille = 0);
+    bool tree16_mode() const;
+    /// Mapped pinned PolyTreeSpec16 populated by the last completed draft() / draft_finish() when tree16_mode() is on.
+    const PolyTreeSpec16* last_tree16() const;
+#else
+    void set_tree16_mode(bool, int = 8, float = 1.0f, float = 0.96f, int = 3,
+                         int = 0, int = 0, int = 0, int = 0) {}
+    bool tree16_mode() const { return false; }
+    const PolyTreeSpec16* last_tree16() const { return nullptr; }
 #endif
 
     /// Toggle CUDA/HIP graph execution (enabled by default; useful for diagnostics / profiling).
@@ -422,5 +597,102 @@ inline DFlash2DrawContext& dflash2_draw_context() noexcept {
     thread_local DFlash2DrawContext ctx;
     return ctx;
 }
+
+/// Validate and sanitize a host-copied DFlash2 KV ring tag array (`kRing` int64 entries) for a snapshot
+/// at logical position `pos` when the live ring is synced up to `synced >= pos`.
+///
+/// Counts the exact contiguous valid suffix `[pos - actual_warm, pos)` matching `(epoch << 32) | p`
+/// up to `min(pos, keep, kRing)` tokens, then sweeps all `kRing` slots to wipe any trailing `[pos, synced)`
+/// or earlier gapped/stale/wrong-epoch entries to `-1`. Returns `actual_warm`.
+inline int64_t sanitize_df2_ring_tags_at_pos(int64_t* tag_host, int64_t pos, int64_t synced,
+                                             int64_t keep, int32_t epoch) noexcept {
+    constexpr int64_t kRing = DFlash2Drafter::kRing;
+    if (!tag_host || pos <= 0 || synced < pos || keep <= 0 || epoch < 0) return 0;
+
+    const int64_t max_len = std::min<int64_t>({pos, keep, kRing});
+    const uint64_t ep_hi = uint64_t(uint32_t(epoch)) << 32;
+
+    int64_t actual_warm = 0;
+    for (int64_t back = 1; back <= max_len; ++back) {
+        const int64_t p = pos - back;
+        const int64_t expect = static_cast<int64_t>(ep_hi | (uint64_t(p) & 0xFFFFFFFFULL));
+        if (tag_host[static_cast<size_t>(p % kRing)] != expect) break;
+        ++actual_warm;
+    }
+
+    const int64_t lo = pos - actual_warm;
+    for (int64_t slot = 0; slot < kRing; ++slot) {
+        const int64_t raw = tag_host[static_cast<size_t>(slot)];
+        if (raw == -1) continue;
+        const uint64_t u = static_cast<uint64_t>(raw);
+        const bool ep_ok = (u >> 32) == uint64_t(uint32_t(epoch));
+        const int64_t tp = static_cast<int64_t>(u & 0xFFFFFFFFULL);
+        const bool keep_entry = ep_ok && tp >= lo && tp < pos && (tp % kRing) == slot;
+        if (!keep_entry) {
+            tag_host[static_cast<size_t>(slot)] = -1;
+        }
+    }
+    return actual_warm;
+}
+
+#if defined(STRATA_GPU_METAL)
+namespace metal_detail {
+/// Opt-in Metal DFlash2 prefix KV ring host snapshot cache (STRATA_METAL_DF2_RING_CACHE=1, default OFF).
+/// Fails closed with 0 B allocated on < 64 GiB unified memory Macs.
+bool metal_df2_ring_cache_enabled() noexcept;
+
+/// Test-only runtime override for STRATA_METAL_DF2_RING_CACHE (-1 = env default, 0 = off, 1 = on).
+void set_metal_df2_ring_cache_for_test(int mode) noexcept;
+
+/// Direct Metal dispatcher for `df2_select_mini_tree_batch_{bf16,q4}` (M in [4, 6], max_branch_nodes <= 2).
+void dispatch_df2_select_mini_tree_batch_test(
+    bool codebook_q4, const float* hsel, const float* topval, const int32_t* toptok,
+    const void* pred_cb, const void* succ_cb, const int32_t* anchor_meta,
+    int32_t* out_buf, PolyTreeSpec* out_trees, int n_reqs, int64_t vocab_size,
+    int rank, int nd, int tree_m, int max_width,
+    float out_mult, float softcap, float tree_temp, float depth_decay, void* stream);
+
+/// Direct Metal dispatcher for `df2_select_tree16_{bf16,q4}` (N in [2, 16], max_width in [2, 4]).
+void dispatch_df2_select_tree16_test(
+    bool codebook_q4, const float* hsel, const float* topval, const int32_t* toptok,
+    const void* pred_cb, const void* succ_cb, const int32_t* anchor_tok,
+    int32_t* out_tok, float* out_prob, PolyTreeSpec16* out_tree16, int64_t vocab_size,
+    int rank, int rows, int max_width, int target_nodes,
+    float out_mult, float softcap, float tree_temp, float depth_decay, void* stream,
+    int width_d0 = 0, int width_d1 = 0, int width_d2 = 0, int off_spine_permille = 0,
+    const int32_t* draw_meta = nullptr, int32_t* out_q_ids = nullptr, float* out_q_p = nullptr);
+
+inline void dispatch_df2_select_tree16_test(
+    bool codebook_q4, const float* hsel, const float* topval, const int32_t* toptok,
+    const void* pred_cb, const void* succ_cb, const int32_t* anchor_tok,
+    int32_t* out_tok, float* out_prob, PolyTreeSpec16* out_tree16, int64_t vocab_size,
+    int rank, int rows, int max_width, int target_nodes,
+    float out_mult, float softcap, float tree_temp, float depth_decay, void* stream,
+    const int32_t* draw_meta, int32_t* out_q_ids = nullptr, float* out_q_p = nullptr) {
+    dispatch_df2_select_tree16_test(
+        codebook_q4, hsel, topval, toptok, pred_cb, succ_cb, anchor_tok,
+        out_tok, out_prob, out_tree16, vocab_size, rank, rows, max_width, target_nodes,
+        out_mult, softcap, tree_temp, depth_decay, stream,
+        0, 0, 0, 0, draw_meta, out_q_ids, out_q_p);
+}
+
+/// Direct Metal dispatcher for `df2_select_{bf16,q4}` with optional Leviathan `draw_meta` / `out_q_ids` / `out_q_p`.
+void dispatch_df2_select_test(
+    bool codebook_q4, const float* hsel, const float* topval, const int32_t* toptok,
+    const void* pred_cb, const void* succ_cb, const int32_t* anchor_tok,
+    int32_t* out_tok, float* out_prob, int64_t vocab_size, int rank, int rows,
+    float out_mult, float softcap, void* stream,
+    const int32_t* draw_meta = nullptr, int32_t* out_q_ids = nullptr, float* out_q_p = nullptr);
+
+/// Direct Metal dispatcher for `df2_select_tree_{bf16,q4}` with optional Leviathan `draw_meta` / `out_q_ids` / `out_q_p`.
+void dispatch_df2_select_tree_test(
+    bool codebook_q4, const float* hsel, const float* topval, const int32_t* toptok,
+    const void* pred_cb, const void* succ_cb, const int32_t* anchor_tok,
+    int32_t* out_tok, float* out_prob, PolyTreeSpec* out_tree, int64_t vocab_size,
+    int rank, int rows, int max_width, float out_mult, float softcap,
+    float tree_temp, float depth_decay, void* stream,
+    const int32_t* draw_meta = nullptr, int32_t* out_q_ids = nullptr, float* out_q_p = nullptr);
+}  // namespace metal_detail
+#endif
 
 }  // namespace strata::poly

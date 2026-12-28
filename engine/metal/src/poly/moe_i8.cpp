@@ -1,6 +1,8 @@
 // metal/src/poly/moe_i8.cpp - Batched multi-expert INT8 MoE orchestration for --moe-agg on Apple10 Metal 4
 // Neural Accelerators (0 extra large memory: strictly reuses dq_store <= 64 MiB).
 #include "moe_i8.hpp"
+#include "hw_topo.hpp"
+#include "poly_prof.hpp"
 #include "quantized.hpp"
 #include "launch.hpp"
 #include "strata/quant/types.hpp"
@@ -94,10 +96,15 @@ const std::string& moe_i8_source() {
 }
 
 bool moe_i8_ready() {
+    if (metal_force_m3_enabled()) return false;
     static const bool ok = [] {
-        std::string err;
-        return gpu::metal::pipeline("poly_moe_i8", moe_i8_source().c_str(), "poly_gemm_i8_row_moe_64_64", err) !=
-               nullptr;
+        try {
+            std::string err;
+            return strata::poly::metal_detail::pipeline("poly_moe_i8", moe_i8_source().c_str(), "poly_gemm_i8_row_moe_64_64", err) !=
+                   nullptr;
+        } catch (...) {
+            return false;
+        }
     }();
     return ok;
 }
@@ -174,7 +181,7 @@ void dispatch_chunked_dq_and_gemm(const void* w_base, const int64_t* d_at, const
         ? uint32_t((uint64_t(nr) * uint64_t(n_blk) + 15ULL) / 16ULL)
         : uint32_t(nr);
     const auto& src = moe_i8_source();
-    const bool prof = __builtin_expect(gpu::metal::prof_level() > 0, 0);
+    const bool prof = __builtin_expect(metal_prof_any_active(), 0);
     constexpr size_t kMaxRefs = 48;
     static_assert(kMaxRefs >= 4 + 32);
     max_e = std::min<size_t>(max_e, kMaxRefs - 4);
@@ -264,7 +271,7 @@ void dispatch_chunked_dq_and_gemm(const void* w_base, const int64_t* d_at, const
 
             if (prof) {
                 const uint64_t bytes = uint64_t(active_e) * (uint64_t(w_one_bytes) + uint64_t(w_i8_one_raw) + uint64_t(ws_one_raw));
-                gpu::metal::prof_push_hint({gpu::metal::ProfCat::Quantize, bytes, 0});
+                metal_prof_hint(gpu::metal::ProfCat::Quantize, bytes, 0);
             }
             dispatch("poly_moe_i8", src, dq_kname.c_str(), da, stream,
                      {dq_gx, uint32_t(chunk_e), 1u}, 256u, {refs, nref, true, nullptr, modes, sizes});
@@ -298,7 +305,7 @@ void dispatch_chunked_dq_and_gemm(const void* w_base, const int64_t* d_at, const
                                        uint64_t(active_e) * uint64_t(ws_one_raw) +
                                        4ULL * uint64_t(chunk_rows) * uint64_t(nr);
                 const uint64_t flops = 2ULL * uint64_t(chunk_rows) * uint64_t(nr) * uint64_t(nc);
-                gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemmPrefill, bytes, flops});
+                metal_prof_hint(gpu::metal::ProfCat::GemmPrefill, bytes, flops);
             }
             const gpu::metal::Access modes[6] = {
                 gpu::metal::Access::R, gpu::metal::Access::R,
@@ -402,22 +409,22 @@ void warm_moe_i8_pipelines() {
     const auto& src = moe_i8_source();
     std::string err;
     for (const char* k : {"poly_gather_i8_row", "poly_gemm_i8_row_moe_64_64", "poly_gemm_i8_row_moe_128_64"}) {
-        gpu::metal::pipeline("poly_moe_i8", src.c_str(), k, err);
+        strata::poly::metal_detail::pipeline("poly_moe_i8", src.c_str(), k, err);
     }
     if (mode == MoeI8Mode::Row) {
-        gpu::metal::pipeline("poly_moe_i8", src.c_str(), "poly_swiglu_clamp_i8_row", err);
+        strata::poly::metal_detail::pipeline("poly_moe_i8", src.c_str(), "poly_swiglu_clamp_i8_row", err);
     } else if (mode == MoeI8Mode::K256Down) {
         for (const char* k : {"poly_swiglu_clamp_i8_k256",
                               "poly_gemm_i8_k256_moe_64_64", "poly_gemm_i8_k256_moe_128_64"}) {
-            gpu::metal::pipeline("poly_moe_i8", src.c_str(), k, err);
+            strata::poly::metal_detail::pipeline("poly_moe_i8", src.c_str(), k, err);
         }
     }
     for (const char* t : {"q4_K", "q5_K", "q6_K", "q8_0", "iq3_xxs", "iq3_s", "iq2_xxs", "iq2_xs", "iq2_s"}) {
         const std::string r = std::string("poly_dq_i8_row_moe_") + t;
-        gpu::metal::pipeline("poly_moe_i8", src.c_str(), r.c_str(), err);
+        strata::poly::metal_detail::pipeline("poly_moe_i8", src.c_str(), r.c_str(), err);
         if (mode == MoeI8Mode::K256Down) {
             const std::string k = std::string("poly_dq_i8_k256_moe_") + t;
-            gpu::metal::pipeline("poly_moe_i8", src.c_str(), k.c_str(), err);
+            strata::poly::metal_detail::pipeline("poly_moe_i8", src.c_str(), k.c_str(), err);
         }
     }
 }
@@ -467,7 +474,8 @@ bool metal_moe_i8_gu(const MoeI8GuParams& p) {
     if (max_e < 1u) return false;
 
     const size_t need = total_need(max_e);
-    void* base = dq_store_ensure(need);
+    DqStoreLease dq_lease = dq_store_ensure_leased(need, p.stream);
+    void* base = dq_lease.ptr;
     if (!base) return false;
 
     uint8_t* p_base = static_cast<uint8_t*>(base);
@@ -487,9 +495,9 @@ bool metal_moe_i8_gu(const MoeI8GuParams& p) {
         ga.sub_rows = p.sub_rows;
         ga.n_tok = p.n_tok;
         ga.pad = 0;
-        if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        if (__builtin_expect(strata::poly::metal_prof_any_active(), 0)) {
             const uint64_t bytes = 2ULL * uint64_t(u_rows) * uint64_t(u_nc) + uint64_t(x_i8_raw) + uint64_t(xs_raw);
-            gpu::metal::prof_push_hint({gpu::metal::ProfCat::Quantize, bytes, 0});
+            strata::poly::metal_prof_hint(gpu::metal::ProfCat::Quantize, bytes, 0);
         }
         const gpu::metal::Access modes[4] = {
             gpu::metal::Access::R, gpu::metal::Access::R,
@@ -562,7 +570,8 @@ bool metal_moe_i8_down(const MoeI8DownParams& p) {
     if (max_e < 1u) return false;
 
     const size_t need = total_need(max_e);
-    void* base = dq_store_ensure(need);
+    DqStoreLease dq_lease = dq_store_ensure_leased(need, p.stream);
+    void* base = dq_lease.ptr;
     if (!base) return false;
 
     uint8_t* p_base = static_cast<uint8_t*>(base);
@@ -585,9 +594,9 @@ bool metal_moe_i8_down(const MoeI8DownParams& p) {
         const uint32_t gx = is_k256
             ? uint32_t((uint64_t(u_rows) * uint64_t(n_blk) + 15ULL) / 16ULL)
             : uint32_t(p.sub_rows);
-        if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        if (__builtin_expect(strata::poly::metal_prof_any_active(), 0)) {
             const uint64_t bytes = 8ULL * uint64_t(u_rows) * uint64_t(u_nc) + uint64_t(x_i8_raw) + uint64_t(xs_raw);
-            gpu::metal::prof_push_hint({gpu::metal::ProfCat::Quantize, bytes, 5ULL * uint64_t(u_rows) * uint64_t(u_nc)});
+            strata::poly::metal_prof_hint(gpu::metal::ProfCat::Quantize, bytes, 5ULL * uint64_t(u_rows) * uint64_t(u_nc));
         }
         const gpu::metal::Access modes[3] = {
             gpu::metal::Access::R, gpu::metal::Access::W, gpu::metal::Access::W
@@ -606,9 +615,9 @@ bool metal_moe_i8_down(const MoeI8DownParams& p) {
         const uint32_t gx = is_k256
             ? uint32_t((uint64_t(u_rows) * uint64_t(n_blk) + 15ULL) / 16ULL)
             : uint32_t(p.sub_rows);
-        if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        if (__builtin_expect(strata::poly::metal_prof_any_active(), 0)) {
             const uint64_t bytes = 2ULL * uint64_t(u_rows) * uint64_t(u_nc) + uint64_t(x_i8_raw) + uint64_t(xs_raw);
-            gpu::metal::prof_push_hint({gpu::metal::ProfCat::Quantize, bytes, 0});
+            strata::poly::metal_prof_hint(gpu::metal::ProfCat::Quantize, bytes, 0);
         }
         const gpu::metal::Access modes[3] = {
             gpu::metal::Access::R, gpu::metal::Access::W, gpu::metal::Access::W

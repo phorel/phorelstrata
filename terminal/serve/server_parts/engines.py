@@ -876,7 +876,7 @@ def own_path_context_warning(cfg: dict, args: list, vram_mib: float | None) -> s
 
 
 PARALLEL_MAX = 8      # without a layer split the engine's batch window holds at most 8 rows (kVerifyNarrowT); --batch-mtp waves more through it
-POLY_PARALLEL_MAX = 16   # strata-poly writes up to 16 answers together (--batch 0..16)
+POLY_PARALLEL_MAX = 64   # strata-poly writes up to 64 answers together (--batch 0..64)
 
 
 SPLIT_MAX_LANES = 8   # the all-cards split engine runs 1..8 lanes (strata_control/split_engine.py MAX_LANES)
@@ -912,7 +912,7 @@ def parallel_args(cfg: dict, args: list[str]) -> list[str]:
         return []
     # (on a layer split the pipelined groups each hold up to 8 slots - 16 in a HIP engine with wide windows - so more than 8 is
     # not a limit there: the engine says how many slots it runs, INFO batch_slots)
-    if Path(str(cfg.get("exe") or "")).stem.lower() in ("strata-poly", "strata-glm"):   # serve.server.poly_engine()
+    if Path(str(cfg.get("exe") or "")).stem.lower() in ("phorelstrata", "strata-poly", "strata-glm"):   # serve.server.poly_engine()
         if n > POLY_PARALLEL_MAX:
             print(f'[strata] "parallel": {n} - strata-poly writes at most {POLY_PARALLEL_MAX} answers together; it will '
                   f"use {POLY_PARALLEL_MAX}", flush=True)

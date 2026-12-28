@@ -1,6 +1,6 @@
 // tools/vision/own/vit_cpu.h - the fast CPU tower of the Qwen vision model (own-stack phase 3, the product CPU path; VitRef stays the float32 oracle).
 //
-// The same maths and the same contract as VitRef (vit_ref.h), geometry-driven, no ggml: the weights stay as stored (BF16 or F16, no float32 copy of the
+// The same maths and the same contract as VitRef (vit_ref.h), geometry-driven, no ggml: the weights stay as stored (BF16, F16 or Q8_0, no float32 copy of the
 // matrices), the matrix products are register-tiled float32 kernels with one source per ISA tier (AVX-512, AVX2, portable; cpu_kernels.h), the attention is
 // tiled with an online softmax (no score matrix, any picture size), the work runs on a small persistent fork-join team (cpu_team.h).
 // 16-bit rounding of the matrix inputs and q, k, v (as ggml's CPU path does): OFF by default for every weight type (vit_cpu_round_kind), so the tower

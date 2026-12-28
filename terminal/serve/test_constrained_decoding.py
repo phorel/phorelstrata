@@ -965,6 +965,42 @@ class ConstrainedDecodingHTTPTests(unittest.TestCase):
             self.assertIsNone(eng.gen_calls[1]["gtrig"])
             self.assertEqual(json.loads(reply_off["choices"][0]["message"]["content"]), json.loads(json_ans))
 
+    def test_mistral_may_open_its_reasoning_before_the_schema_applies(self):
+        class MistralThinkTokenizer(ByteTokenizer):
+            SPECIALS = ["</s>", "[INST]", "[/INST]", "[TOOL_CALLS]", "[ARGS]", "[THINK]", "[/THINK]"]
+            ALWAYS = ("[THINK]", "[/THINK]")
+            pre = "tekken-num3"
+            special_ids = {"tokenizer.ggml.eos_token_id": 256, "tokenizer.ggml.bos_token_id": 256}
+
+        tok = MistralThinkTokenizer()
+        open_id = tok.encode("[THINK]", parse_special=True)[0]
+        end_id = tok.encode("[/THINK]", parse_special=True)[0]
+        json_ans = '{"answer":"Mistral","count":5}'
+        req = {"messages": [{"role": "user", "content": "go"}], "response_format": FORMAT_SIMPLE}
+        with tempfile.TemporaryDirectory() as d:
+            tpl_path = Path(d) / "chat_template.jinja"
+            tpl_path.write_text("[INST]go[/INST]", encoding="utf-8")
+            eng = GrammarMockEngine(tok, "[THINK]hmm[/THINK]" + json_ans, grammar=1, stop_token="</s>")
+            _, base = self.start_server(eng, tok, tpl_path)
+            code, reply = _http_request(base, "/v1/chat/completions", {**req, "reasoning_effort": "high"})
+            self.assertEqual(code, 200)
+            self.assertEqual(eng.gen_calls[0]["gtrig"], f"{open_id}:{end_id}")
+            msg = reply["choices"][0]["message"]
+            self.assertEqual(msg["reasoning_content"], "hmm")
+            self.assertEqual(json.loads(msg["content"]), json.loads(json_ans))
+            # The budget closes the reasoning: the schema applies at once in the pass that writes the answer
+            eng.scripts = [tok.encode("[THINK]" + "x" * 200, parse_special=True),
+                           tok.encode(json_ans, parse_special=True) + eng.end_ids]
+            eng.turns = 0
+            n = len(eng.gen_calls)
+            code, reply = _http_request(base, "/v1/chat/completions",
+                                        {**req, "reasoning_effort": "high", "reasoning_budget_tokens": 20})
+            self.assertEqual(code, 200)
+            self.assertEqual(eng.gen_calls[n]["gtrig"], f"{open_id}:{end_id}")
+            self.assertIsNotNone(eng.gen_calls[-1]["grammar"])
+            self.assertIsNone(eng.gen_calls[-1]["gtrig"])
+            self.assertEqual(json.loads(reply["choices"][0]["message"]["content"]), json.loads(json_ans))
+
     def test_inkling2_thinking_gtrig_gban_and_wrap_up_pass2(self):
         self.addCleanup(frontend.use_family, None)
         tok = FullInklingTokens()

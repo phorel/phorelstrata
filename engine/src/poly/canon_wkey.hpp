@@ -1,0 +1,230 @@
+// src/poly/canon_wkey.hpp - canonical whole-step CUDA Graph cache keys for multi-segment batch attention.
+//
+// Legacy step_impl() / step_windows() wkeys pack per-row, per-layer head_key() values (up to 64 rows x 41 layers),
+// so any single sequence crossing a room_key() power-of-two boundary invalidates the whole-step graph.
+// On CUDA/HIP multi-segment batch attention (Qwen4::attn_rows() with q4_multi_seg_attn_enabled()), every attention
+// layer only depends on the batch-wide maximum room_key (determining max_sized and any_sparse) plus sequence/CoW
+// mapping, while GDN layers do not depend on per-row positions.  Opt-in via STRATA_POLY_CUDA_CANON_WKEY=1.
+#pragma once
+
+#include "cuda_hw_topo.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+namespace strata::poly {
+
+// Distinct namespace sentinels placed right after the wkey header.  Strictly < -1, so they cannot appear anywhere in
+// legacy step_impl() wkeys (all entries >= -1), legacy step_windows() wkeys after wkey[0] == -R (all entries >= 0),
+// or step_batch() wkeys after wkey[0] == -2 (all entries >= 0).  Preserves wkey[0] sign semantics (+R vs -R).
+constexpr int kCanonWkeySentinel = (std::numeric_limits<int32_t>::min)() + 7;
+constexpr int kIndirectWkeySentinel = kCanonWkeySentinel + 1;
+
+inline bool parse_cuda_canon_wkey_env(const char* raw) noexcept {
+    return raw != nullptr && raw[0] == '1' && raw[1] == '\0';
+}
+
+inline bool cuda_canon_wkey_enabled() noexcept {
+#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+    return false;
+#else
+    static const int env = []() noexcept {
+        const char* v = std::getenv("STRATA_POLY_CUDA_CANON_WKEY");
+        if (!v || !*v) return -1;
+        return parse_cuda_canon_wkey_env(v) ? 1 : 0;
+    }();
+    if (env >= 0) return env != 0;
+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
+    return cuda_detail::active_cuda_tier_defaults().cuda_canon_wkey;
+#else
+    return false;
+#endif
+#endif
+}
+
+inline bool parse_cuda_indirect_graph_env(const char* raw) noexcept {
+    return raw != nullptr && raw[0] == '1' && raw[1] == '\0';
+}
+
+/// Pure resolver for STRATA_POLY_CUDA_INDIRECT_GRAPH.
+/// `kv_cow_env` is ignored since `append_indirect_step_wkey()` keys `cow_mode` (0 vs 1) into the graph cache key.
+inline bool resolve_cuda_indirect_graph_enabled(const char* indirect_env, const char* kv_cow_env,
+                                                bool tier_default) noexcept {
+    (void) kv_cow_env;
+    if (indirect_env && *indirect_env) return parse_cuda_indirect_graph_env(indirect_env);
+    return tier_default;
+}
+
+/// Cached tri-state for explicit STRATA_POLY_CUDA_INDIRECT_GRAPH (-1 = unset/empty, 0 = off, 1 = on).
+inline int cuda_indirect_graph_env_state() noexcept {
+#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
+    defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
+    return 0;
+#else
+    static const int env = []() noexcept {
+        const char* v = std::getenv("STRATA_POLY_CUDA_INDIRECT_GRAPH");
+        if (!v || !*v) return -1;
+        return parse_cuda_indirect_graph_env(v) ? 1 : 0;
+    }();
+    return env;
+#endif
+}
+
+inline bool cuda_indirect_graph_enabled() noexcept {
+#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
+    defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
+    return false;
+#else
+    const int env = cuda_indirect_graph_env_state();
+    if (env >= 0) return env != 0;
+    return cuda_detail::active_cuda_tier_defaults().cuda_indirect_graph;
+#endif
+}
+
+inline bool parse_cuda_draft_rows_graph_env(const char* raw) noexcept {
+    return raw != nullptr && raw[0] == '1' && raw[1] == '\0';
+}
+
+/// Pure resolver for opt-in STRATA_POLY_CUDA_DRAFT_ROWS_GRAPH (strictly Default-OFF):
+/// requires both explicit STRATA_POLY_CUDA_DRAFT_ROWS_GRAPH=1 and cuda_indirect_graph_enabled() as prerequisite.
+inline bool resolve_cuda_draft_rows_graph_enabled(const char* draft_rows_env,
+                                                  bool indirect_graph_on) noexcept {
+    return indirect_graph_on && parse_cuda_draft_rows_graph_env(draft_rows_env);
+}
+
+/// Opt-in CUDA indirect draft_rows_of() graph cache + fused keep_step() copy kernels.
+/// Strictly Default-OFF on all tiers (including sm120-96g 0-env where cuda_indirect_graph is default-ON);
+/// requires both STRATA_POLY_CUDA_DRAFT_ROWS_GRAPH=1 and cuda_indirect_graph_enabled().
+inline bool cuda_draft_rows_graph_enabled() noexcept {
+#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
+    defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
+    return false;
+#else
+    static const bool env = []() noexcept {
+        const char* v = std::getenv("STRATA_POLY_CUDA_DRAFT_ROWS_GRAPH");
+        return v && v[0] == '1' && v[1] == '\0';
+    }();
+    return resolve_cuda_draft_rows_graph_enabled(env ? "1" : "0", cuda_indirect_graph_enabled());
+#endif
+}
+
+/// Appends the device-indirect whole-step CUDA Graph payload after the caller-populated wkey header
+/// (`+R` for step_impl(), `-R` for step_windows(), `-2, R` for step_batch()).  Omits per-row sequence IDs,
+/// rollback snapshot slots, segment counts, and per-layer head_key() tuples (all read via device metadata).
+/// `cow_mode` distinguishes contiguous single-segment (`0`) from 2-segment KV CoW (`1`) kernels.
+inline void append_indirect_step_wkey(std::vector<int>& wkey,
+                                      int max_room_key,
+                                      int gdn_mode_key,
+                                      int row_mode,
+                                      int cow_mode = 0) {
+    wkey.reserve(wkey.size() + 5u);
+    wkey.push_back(kIndirectWkeySentinel);
+    wkey.push_back(max_room_key);
+    wkey.push_back(gdn_mode_key);
+    wkey.push_back(row_mode);
+    wkey.push_back(cow_mode);
+}
+
+/// Builds the CUDA device-indirect draft_rows_of() graph cache key (mode == 2, distinct from legacy modes 0/1).
+/// Omits per-row sequence IDs (read via d_draft_row_map_).  When `has_out == false` (store-only KV/idx write),
+/// omits `max_room_key` and `any_cow` as well because `attn_rows(..., store_only=true)` returns right after
+/// `q4_kv_store_seg`, which reads per-slot `pfx_len` from `d_seg_slots_` directly.
+inline std::vector<int> make_indirect_draft_rows_gkey(bool has_out,
+                                                      bool has_out_h,
+                                                      int m,
+                                                      int head_tag,
+                                                      int head_rows_tag,
+                                                      int max_room_key,
+                                                      bool any_cow) {
+    std::vector<int> gkey;
+    gkey.reserve(has_out ? 7u : 5u);
+    gkey.push_back(has_out ? (has_out_h ? 2 : 1) : 0);
+    gkey.push_back(m);
+    gkey.push_back(head_tag);
+    gkey.push_back(head_rows_tag);
+    gkey.push_back(2);
+    if (has_out) {
+        gkey.push_back(max_room_key);
+        gkey.push_back(any_cow ? 1 : 0);
+    }
+    return gkey;
+}
+
+/// True iff `wkey` was built with `append_indirect_step_wkey()`.
+inline bool is_indirect_step_wkey(const std::vector<int>& wkey) noexcept {
+    if (wkey.size() < 8u || wkey[wkey.size() - 5u] != kIndirectWkeySentinel) return false;
+    for (size_t i = 0; i + 5u < wkey.size(); ++i) {
+        if (wkey[i] == kCanonWkeySentinel) return false;
+    }
+    return true;
+}
+
+inline void append_canon_cow_mask(std::vector<int>& wkey, int count, const uint8_t* cow_flags) {
+    static_assert(sizeof(int) >= sizeof(int32_t), "canon_wkey requires at least 32-bit int");
+    if (count <= 0) return;
+    const int n_words = (count + 31) / 32;
+    for (int w = 0; w < n_words; ++w) {
+        uint32_t bits = 0u;
+        if (cow_flags != nullptr) {
+            const int base = w * 32;
+            const int lim = (count - base < 32) ? (count - base) : 32;
+            for (int b = 0; b < lim; ++b) {
+                if (cow_flags[base + b] != 0u) bits |= (uint32_t{1} << b);
+            }
+        }
+        int32_t packed = 0;
+        std::memcpy(&packed, &bits, sizeof(packed));
+        wkey.push_back(static_cast<int>(packed));
+    }
+}
+
+/// Appends the canonical step_impl() payload after the caller-populated wkey header (which starts with +R > 0).
+inline void append_canon_step_wkey(std::vector<int>& wkey,
+                                   int max_room_key,
+                                   int gdn_mode_key,
+                                   int R,
+                                   const int* rseq,
+                                   const int* rsnap_slot,
+                                   int uniform_mode,
+                                   const uint8_t* row_cow = nullptr,
+                                   const int* row_modes = nullptr) {
+    const int n_cow_words = R > 0 ? (R + 31) / 32 : 0;
+    wkey.reserve(wkey.size() + 3u + static_cast<size_t>(n_cow_words) +
+                 (R > 0 ? static_cast<size_t>(R) * 3u : 0u));
+    wkey.push_back(kCanonWkeySentinel);
+    wkey.push_back(max_room_key);
+    wkey.push_back(gdn_mode_key);
+    append_canon_cow_mask(wkey, R, row_cow);
+    for (int i = 0; i < R; ++i) {
+        wkey.push_back(rseq[i]);
+        wkey.push_back(rsnap_slot[i]);
+        wkey.push_back(row_modes != nullptr ? row_modes[i] : uniform_mode);
+    }
+}
+
+/// Appends the canonical step_windows() payload after the caller-populated wkey header (which starts with -R < 0).
+inline void append_canon_win_wkey(std::vector<int>& wkey,
+                                  int max_room_key,
+                                  int gdn_mode_key,
+                                  int n,
+                                  const int* seqs,
+                                  const int* counts,
+                                  const uint8_t* seq_cow = nullptr) {
+    const int n_cow_words = n > 0 ? (n + 31) / 32 : 0;
+    wkey.reserve(wkey.size() + 3u + static_cast<size_t>(n_cow_words) +
+                 (n > 0 ? static_cast<size_t>(n) * 2u : 0u));
+    wkey.push_back(kCanonWkeySentinel);
+    wkey.push_back(max_room_key);
+    wkey.push_back(gdn_mode_key);
+    append_canon_cow_mask(wkey, n, seq_cow);
+    for (int i = 0; i < n; ++i) {
+        wkey.push_back(seqs[i]);
+        wkey.push_back(counts[i]);
+    }
+}
+
+}  // namespace strata::poly
