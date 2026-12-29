@@ -99,6 +99,13 @@ On Linux with an AMD card, `strata-poly` is compiled with HIP. The engine's tiny
   cached expert used less, so the VRAM share rises during an answer instead of staying at the profile's initial
   placement. The prompt path fuses squared-ReLU clamp with its int8 activation quantization, and the GDP recurrence
   computes two value columns a warp with the decay and beta gates computed once a warp.
+- `--ram-experts-mib N` on Linux with CUDA keeps N MiB of the experts outside VRAM in pinned RAM. Which ones follows
+  recent use. An expert that is in neither place is read from the file by several threads while the CPU computes the
+  layer's others, and stays in place of one not used lately. Part of the missed experts goes to the card and is
+  computed there.
+- `STRATA_NEMO_AHEAD=N` (opt-in, 0 to 4, default 0) also uploads up to N experts that the next layer will likely miss,
+  one layer early. The layer's own router still picks the experts, so only the uploads are guessed. On an RTX 2060
+  SUPER with PCIe 3.0 it was not faster. It is there to be measured on PCIe 4.0 and later. Try 1 or 2 first.
 - Opt-in host expert cache (`STRATA_NEMO_HOST_CACHE_MB`, whose PR #909 name `NC_HOST_CACHE_MIB` is accepted as an
   alias; `0` or unset off, `auto` or a MiB number on): when the GGUF is larger than the page cache can keep, the
   engine selects the cold (outside-VRAM) experts with the highest profile use counts, locks their mapped pages in RAM

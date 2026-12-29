@@ -36895,6 +36895,58 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NEMO_AHEAD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/nemochonk.hpp",
+     "line": 290,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [
+    {
+     "file": "engine/src/poly/nemochonk_wmma_test.cu",
+     "line": 30
+    },
+    {
+     "file": "engine/src/poly/nemochonk_wmma_test.cu",
+     "line": 31
+    },
+    {
+     "file": "engine/src/poly/nemochonk_wmma_test.cu",
+     "line": 33
+    },
+    {
+     "file": "engine/src/poly/nemochonk_wmma_test.cu",
+     "line": 34
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:106"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "NemoChonk decode: uploads up to N (0 to 4, default 0) experts the next MoE layer will likely miss, one layer early (engine/src/poly/nemochonk.cpp, docs/NEMOCHONK.md)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NEMO_ATTN_SPLIT",
    "backends": [
     "cuda-hip"
