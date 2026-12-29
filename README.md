@@ -16,7 +16,7 @@ It runs many MoE models, but gets the most out of two:
 - **Less waiting.** The graphics card, CPU and SSD work at the same time, and moving experts in and out of VRAM doesn't hold up the card's other work.
 - **Tuned for RTX 20 cards.** They get their own GPU kernels, and NemoChonk prompts run on the graphics card instead of the CPU.
 - **Pictures take less RAM.** NemoChonk's image encoder needs 2 GB of RAM instead of 6.5 GB, with identical output.
-- **Comes with a launcher.** [llmlauncher](launcher/llmlauncher.md) is a terminal program that picks a model, suggests settings for your PC and starts it.
+- **Comes with a launcher.** [llmlauncher](launcher/README.md) is a terminal program that picks a model, suggests settings for your PC and starts it.
 
 ## Speed
 
@@ -68,7 +68,7 @@ The settings are under `"args"` in `terminal/strata-<model>.json`. These gave th
 - `--ram-experts-mib`: how much RAM is locked for experts. 17500 is for 32 GB of RAM; use about 10500 with 16 GB available.
 - `--vram-reserve-mib`: VRAM to keep free for other programs. Raise it if you run out of VRAM.
 
-**Worth trying on PCIe 4.0 or newer:** `STRATA_NEMO_AHEAD` uploads experts for NemoChonk's next layer early. It didn't help on our PCIe 3.0 card, so it's off by default. To try it, add this to `terminal/strata-<model>.json` (or to the `"env"` block if there already is one) and restart:
+**Worth trying on PCIe 4.0 or newer:** `STRATA_NEMO_AHEAD` uploads experts for NemoChonk's next layer early. It didn't help on our PCIe 3.0 card, so it's off by default. To try it, add this to `terminal/strata-<model>.json` (or to the `"env"` block if there already is one) and restart. In the launcher it's the `upload ahead` setting.
 
 ```json
 "env": { "STRATA_NEMO_AHEAD": "2" }

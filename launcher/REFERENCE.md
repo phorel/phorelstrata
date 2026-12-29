@@ -1,6 +1,6 @@
 # llmlauncher reference
 
-Every screen, setting and engine in detail. Start with [llmlauncher.md](llmlauncher.md) for what it is and how to use it.
+Every screen, setting and engine in detail. Start with [README.md](README.md) for what it is and how to use it.
 Some notes and numbers here are about the PC it was written on.
 
 ## The screens
@@ -601,7 +601,7 @@ MTP window (`PS_MTP_WINDOW`, `--mtp-window`, MTP drafting on) and MTP confidence
 sends 8 for Qwen4 (upstream's own default is 4 on Turing, slower here), nothing for other models. Rollback rows from dec15: DenseTc scratch kept
 (`STRATA_POLY_DENSE_TC_KEEP=0` when off) and deferred GR write (`STRATA_POLY_DEFER_GR=0`), Qwen4 only.
 
-The "PolyStrata tuning" section (strata-poly only, all blank or off by default, which passes no flag): cold expert LUT (`--cold-lut`, or `--cold-q2-lut` for q2), defer rank (`--defer-rank`), layer split, experts on CPU, stage MiB, stage ahead, stage read MiB, stage ring (`--stage-ring 1`), prompt tile WMMA2 (`STRATA_PF_WMMA2=1` in the config's `env`), CPU share, cache bias, skip weight, checkpoint every, parked chats, park from tokens, draft vocab, no CUDA graphs and any NUMA node.
+The "PolyStrata tuning" section (strata-poly only, all blank or off by default, which passes no flag): cold expert LUT (`--cold-lut`, or `--cold-q2-lut` for q2), defer rank (`--defer-rank`), layer split, experts on CPU, stage MiB, stage ahead, stage read MiB, stage ring (`--stage-ring 1`), prompt tile WMMA2 (`STRATA_PF_WMMA2=1` in the config's `env`), CPU share, cache bias, skip weight, checkpoint every, parked chats, park from tokens, draft vocab, no CUDA graphs and any NUMA node, and for NemoChonk only: upload ahead (`PS_NEMO_AHEAD`, `STRATA_NEMO_AHEAD` in the config's `env`, 1 to 4).
 
 Sampling rows (`PS_TEMP`, top-k, top-p, min-p, repeat penalty, presence penalty, seed) fill the config's `sampling`
 block, the default for requests that send no value of their own. The llama.cpp sampling rows are hidden under this

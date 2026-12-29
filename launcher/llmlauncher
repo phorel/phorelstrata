@@ -936,6 +936,16 @@ runs when RAM is short.
 
 Recommended: blank."""),
 
+    F("PS_NEMO_AHEAD", "upload ahead", "optint", "", "STRATA_NEMO_AHEAD", """\
+PhorelStrata only, NemoChonk only. Up to N experts that the next layer will
+probably miss are sent to the graphics card one layer early. The layer itself
+still decides which experts are used. Blank or 0 is off, 4 is the most.
+
+On an RTX 2060 SUPER with PCIe 3.0 it was not faster (50-52 tok/s with it, 52
+without). It may help on PCIe 4.0 or newer, which has not been tested.
+
+Recommended: blank; on PCIe 4.0 or newer try 1 or 2, and compare with Ctrl+B."""),
+
     F("PS_LOCK_EXPERTS", "lock experts", "onoff", "off", "--lock-experts", """\
 PhorelStrata only. Lock the experts outside VRAM in RAM so the system cannot drop
 them from the file cache when other programs want memory (up to ulimit -l).
@@ -2467,7 +2477,7 @@ SECTIONS = [
     ("PhorelStrata tuning", ["PS_COLD_LUT", "PS_DEFER_RANK", "PS_LAYER_SPLIT", "PS_NO_GPU_EXPERTS", "PS_STAGE_MIB", "PS_STAGE_AHEAD",
                            "PS_STAGE_READ", "PS_STAGE_RING", "PS_STAGE_NEXT", "PS_PIN_WORKERS", "PS_PF_WMMA2", "PS_PROMPT_INT8", "PS_CPU_SHARE", "PS_CACHE_BIAS", "PS_CACHE_BIAS_RANK", "PS_SKIP_WEIGHT", "PS_TAIL_RENORM",
                            "PS_PROMPT_CACHE_EVERY", "PS_CONV_SLOTS", "PS_CONV_MIN_TOKENS", "PS_PARK_CKPT",
-                           "PS_DRAFT_VOCAB", "PS_DRAFT_HEAD", "PS_DRAFT_VOCAB_FILE", "PS_SNAP_DTYPE", "PS_DRAFT_CACHE_BOOST", "PS_PLE_DIRECT",
+                           "PS_DRAFT_VOCAB", "PS_DRAFT_HEAD", "PS_DRAFT_VOCAB_FILE", "PS_SNAP_DTYPE", "PS_DRAFT_CACHE_BOOST", "PS_PLE_DIRECT", "PS_NEMO_AHEAD",
                            "PS_MOE_FUSED", "PS_GR_FAST", "PS_QWEN4_BELL", "PS_BELL_MULTI", "PS_ASYNC_RETURN",
                            "PS_TRIM_STACK", "PS_DF2_EARLY_COMMIT", "PS_DF2_FUSED_TOPK", "PS_DENSE_TC_KEEP", "PS_DEFER_GR",
                            "PS_NO_GRAPHS", "PS_ANY_NODE"]),
@@ -3789,6 +3799,8 @@ def poly_argv(model: Model, v: dict[str, str]) -> list[str]:
         env["STRATA_POLY_MTP_CUM_SCALE"] = v["PS_MTP_CONF"].strip()
     if model.is_qwen4 and v["PS_DRAFT"] == "on" and v["PS_DRAFT_HEAD"] == "2bit":
         env["STRATA_QWEN4_DRAFT_HEAD2"] = "1"   # no flag for it; the engine ignores it under DFlash2
+    if model.arch == "nemochonk" and poly_set(v["PS_NEMO_AHEAD"]):
+        env["STRATA_NEMO_AHEAD"] = v["PS_NEMO_AHEAD"].strip()
     if env:
         cfg["env"] = env
     if model.is_qwen4:
@@ -5228,6 +5240,8 @@ class SettingsScreen(Screen):
                 return self.model.arch in INKLING_ARCHS
             if self.model.arch == "nemochonk" and key in NEMO_UNUSED:
                 return False
+            if key == "PS_NEMO_AHEAD":
+                return self.model.arch == "nemochonk"
             if key == "PS_DRAFTER":
                 return q4 and v.get("PS_DRAFT") == "on"
             if key == "PS_BASINKV":
@@ -5585,6 +5599,8 @@ Source the file records: {m.url or "none"}""")
                 return "n-gram table: this file's last shard is not beside it; choose a file that holds the table"
             if v["STRATA_PLE"] and not (MODEL_DIR / v["STRATA_PLE"]).is_file():
                 return f"n-gram table: no such file: {v['STRATA_PLE']}"
+        if self.model.arch == "nemochonk" and v["PS_NEMO_AHEAD"].strip() and not 0 <= int(v["PS_NEMO_AHEAD"]) <= 4:
+            return "upload ahead: 1 to 4 experts, or 0 for off"
         if v["PS_WINDOW"].strip() and not 0 <= int(v["PS_WINDOW"]) <= 8:
             return "window: 1 to 8 tokens, or 0 for the model's own"
         if self.applies("PS_MTP_WINDOW") and v["PS_MTP_WINDOW"].strip() and not 1 <= int(v["PS_MTP_WINDOW"]) <= 8:
