@@ -24,13 +24,13 @@ Measurements on an RTX 2060 SUPER 8 GB (PCIe 3.0), a Ryzen 5 3600 and 32 GB of R
 | Qwen4-35B-A3B ThinkingCap, with MTP | IQ4_XS | 128K | ~1070 | 115 |
 | Qwen4-35B-A3B Unbound, with MTP | IQ4_XS | 128K | ~1150 | 102 |
 | NemoChonk Nano 95B A7B Preview (ISTA) | IQ2_XXS | 96K | ~600 | 59 |
-| NemoChonk Nano 95B A7B Preview (ISTA) | IQ3_XXS | 96K | ~550 | 44 |
+| NemoChonk Nano 95B A7B Preview (ISTA) | IQ3_XXS | 96K | ~550 | 46 |
 | Inkling 2 Mini UD, with DSpark drafter | IQ4_XS | 96K | ~420 | 45 |
 
 Context is the size the model was loaded with. Prompt speed is for new prompts: 7K to 20K tokens for NemoChonk, 17K to
-36K for Inkling, 6K to 22K for ThinkingCap and 7.5K for Unbound. Inkling and both Qwen4 models ran with `--tail-skip` (6
-for Inkling, 7 for ThinkingCap, 5 for Unbound), which is faster but may cost some accuracy. The Qwen4 models also ran
-with `--basinkv`. The card was mildly overclocked for Inkling and ThinkingCap.
+36K for Inkling, 6K to 22K for ThinkingCap and 7.5K for Unbound. Inkling and both Qwen4 models ran with modest `--tail-skip` (6
+for Inkling, 7 for ThinkingCap), which is faster but may cost some accuracy. The Qwen4 models also ran
+with `--basinkv`. The card was mildly overclocked. Nemochonk used no such parameters.
 
 \* Typical speed. It varies with the length and kind of answer, how full the chat is, and what else the PC is doing.
 ThinkingCap's longer answers mostly ran at 105 to 130 tokens/s. NemoChonk slows to 37 at 67K tokens. Inkling starts
