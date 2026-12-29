@@ -174,6 +174,7 @@ INKLING_ARCHS = {"inkling2_loop", "inkling2"}
 POLY_ARCHS = {"qwen35moe", "gemma4", "glm5-next", "glm5next", "deepseek4", "lfm2moe", "flint", "kolibri1", "nemochonk",
               *INKLING_ARCHS, *POLY_UP_ARCHS}
 NEMO_TERSE = Path(__file__).resolve().parent / "templates" / "nemochonk-terse" / "terse.jinja"
+NEMO_JACK = Path(__file__).resolve().parent / "templates" / "nemochonk-jack" / "chat_template.jinja"
 PI_MODELS = Path.home() / ".pi" / "agent" / "models.json"
 QWEN_SETTINGS = Path.home() / ".qwen" / "settings.json"
 QWEN_LOCAL_NAME = "local (llmlauncher)"   # the Qwen Code model entry the launcher keeps up to date
@@ -244,8 +245,9 @@ POLY_DVOCAB_FILES = ["off", "106k", "en", "fr", "latin", "cyrillic", "arabic"]
 Q4_TEMPLATES = ["stock", "sharp", "sharp-noterse"]
 # Inkling Sharp v0.4 (jucabala457/inkling-2-mini-chat-templates), and a copy whose terse block defaults to on.
 INK_TEMPLATES = ["stock", "sharp", "sharp-terse"]
-# NemoChonk's own template, alone or with the Qwen Sharp terse block in front of it.
-NEMO_TEMPLATES = ["stock", "terse"]
+# NemoChonk's own template, alone or with the Qwen Sharp terse block in front of it, and the one from NemoChonk Diet
+# (JackAgentLead).
+NEMO_TEMPLATES = ["stock", "terse", "jack"]
 ENUMS = {"cache": CACHE_TYPES, "load": LOAD_MODES, "onoff": ONOFF, "fa": FA_MODES, "engine": ENGINES,
          "skv": STRATA_KV_TYPES, "sbackend": STRATA_BACKENDS, "sbuild": STRATA_BUILDS, "sspec": STRATA_SPEC_TYPES, "pkv": POLY_KV_TYPES, "tri": TRI, "effort": EFFORTS, "peffort": POLY_EFFORTS,
          "ploop": POLY_LOOP, "panth": POLY_ANTHROPIC, "prequant": POLY_REQUANT,
@@ -2013,7 +2015,15 @@ chat_template_kwargs.terse=false.
 It mostly shortens the answer, not the thinking. Not measured on NemoChonk; on
 Qwen4 the same block sped up coding and cost accuracy on knowledge questions.
 
-Recommended: stock until your own benchmark shows terse keeps the score."""),
+jack is the template of NemoChonk Diet, by Jonathan Michael Langford
+(JackAgentLead), for coding and agents. It tells the model not to write whole
+files while thinking, and to use its tools directly. It always asks for max
+thinking, so the reasoning effort setting does nothing, and turning thinking
+off in an app gives max as well. In the author's tests the template alone did
+not reliably shorten the thinking (12% less to 11% more), but it did stop stray
+text before tool calls. Not measured here. Details and license: the launcher's templates/nemochonk-jack.
+
+Recommended: stock until your own benchmark shows another one is better."""),
 
     F("REASONING_PRESERVE", "keep reasoning", "onoff", "off", "--reasoning-preserve", """\
 Keep the reasoning of earlier assistant turns in the prompt, instead of only
@@ -3586,12 +3596,12 @@ def template_choice(model: Model, v: dict[str, str]) -> str:
 
 
 def chat_template_file(model: Model, v: dict[str, str]) -> Path | None:
-    """The file the model's template row picks (NemoChonk: the block to put in front); None for the model's own."""
+    """The file the model's template row picks (NemoChonk terse: the block to put in front); None for the model's own."""
     choice = template_choice(model, v)
     if choice == "stock":
         return None
     if model.arch == "nemochonk":
-        path = NEMO_TERSE
+        path = NEMO_JACK if choice == "jack" else NEMO_TERSE
     elif model.is_qwen4:
         path = Q4_TEMPLATE_DIR / ("chat_template.jinja" if choice == "sharp" else "chat_template-noterse.jinja")
     else:
