@@ -1923,12 +1923,13 @@ a request asking for more is limited to this. PhorelStrata has no such option.
 Recommended: -1."""),
 
     # --- server ---
-    F("HOST", "host", "str", "0.0.0.0", "--host", """\
-Interface the server binds to. 0.0.0.0 accepts connections from anywhere that
-can reach this machine; 127.0.0.1 restricts it to this machine only.
+    F("HOST", "host", "str", "127.0.0.1", "--host", """\
+Interface the server binds to. 127.0.0.1 restricts it to this machine only;
+0.0.0.0 accepts connections from anywhere that can reach this machine, without
+a password.
 
-Recommended: 0.0.0.0 when other devices call this server, 127.0.0.1
-when only this machine does."""),
+Recommended: 127.0.0.1 when only this machine calls this server, 0.0.0.0
+when other devices do."""),
 
     F("PORT", "port", "int", "8080", "--port", """\
 Port the OpenAI-compatible API listens on. Your clients point at this.

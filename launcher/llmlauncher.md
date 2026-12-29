@@ -69,7 +69,7 @@ An empty field means the option isn't passed, so the engine uses its own default
 ## Good to know
 
 - **See the command first:** start the launcher with `--dry-run` and it prints the command instead of starting the model.
-- **Network access:** by default, other devices on your network can use the server without a password. Set `host` to `127.0.0.1` to allow only this PC.
+- **Network access:** by default, only this PC can use the server. To reach it from other devices, set `host` to `0.0.0.0`. There is no password, so only do that on a network you trust.
 - **Vision:** put a model and its `mmproj` file together in their own folder, and the launcher finds it.
 - **Your files:** settings are in `~/.config/llama-launch`. Delete a model's `.conf` there to start over.
 - **Other models folder:** set it in setup, or with `LLAMA_MODEL_DIR=/path/to/models`.
