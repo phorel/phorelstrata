@@ -13347,7 +13347,8 @@ class Service:
         try:
             self.shared = clean_shared_defaults(
                 json.loads(Path(self.shared_path).read_text(encoding="utf-8")),
-                hy4=self.hy4, inkling=self.call_format == "inkling", qwen4=self.qwen4)
+                hy4=self.hy4, inkling=self.call_format == "inkling", qwen4=self.qwen4,
+                mistral=self.call_format == "mistral")
             if self.shared:
                 print("[strata] other apps use the settings: " +
                       ", ".join(f"{k}={v}" for k, v in self.shared.items()), flush=True)
@@ -14376,7 +14377,7 @@ class Service:
     def set_shared(self, defaults) -> dict:
         """The settings every client gets for what it leaves out; {} / None = clients use their own again."""
         self.shared = clean_shared_defaults(defaults, hy4=self.hy4, inkling=self.call_format == "inkling",
-                                            qwen4=self.qwen4)
+                                            qwen4=self.qwen4, mistral=self.call_format == "mistral")
         if self.shared_path:
             try:
                 if self.shared:
@@ -22579,8 +22580,11 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         is_q4 = ("qwen4" in str(cfg.get("model_name") or "").lower()
                  or (poly_engine(cfg) and cfg.get("arch") == "qwen4exp")
                  or any("qwen4" in str(x).lower() for x in (cfg.get("args") or ())))
+        is_mis = ("nemochonk" in str(cfg.get("model_name") or "").lower()
+                  or any("nemochonk" in str(x).lower() for x in (cfg.get("args") or ())))
         effort = clean_shared_defaults({"reasoning_effort": cfg["reasoning_effort"]},
-                                       hy4=hy4_kind.is_hy4(cfg), inkling=is_ink, qwen4=is_q4).get("reasoning_effort")
+                                       hy4=hy4_kind.is_hy4(cfg), inkling=is_ink, qwen4=is_q4,
+                                       mistral=is_mis).get("reasoning_effort")
     mode = str(cfg.get("anthropic_thinking") or "model")   # #278: "on_request" = only when the request asks
     if mode not in ("model", "on_request"):
         raise ValueError(f"anthropic_thinking must be \"model\" or \"on_request\", not {mode!r}")
