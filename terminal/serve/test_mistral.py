@@ -178,5 +178,16 @@ class Pretokenizer(unittest.TestCase):
         self.assertTrue(t.ignore_merges)
 
 
+class ConfigEffort(unittest.TestCase):
+    def test_run_config_takes_the_templates_levels(self):
+        from serve.server import model_settings
+        use_family(None)                                # the config is read before the family is known
+        for level in ("low", "high", "max"):
+            cfg = {"args": ["--model", "/m/NemoChonk-Nano-95B-A7B-Preview.gguf"], "reasoning_effort": level}
+            self.assertEqual(model_settings(cfg)["config_effort"], level)
+        with self.assertRaises(ValueError):
+            model_settings({"args": ["--model", "/m/Qwen3.8-Flash-Next.gguf"], "reasoning_effort": "max"})
+
+
 if __name__ == "__main__":
     unittest.main()

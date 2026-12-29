@@ -198,7 +198,7 @@ CACHE_TYPES = ["f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "
 LOAD_MODES = ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
 ONOFF = ["on", "off"]
 FA_MODES = ["on", "off", "auto"]
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 ENGINES = ["llama.cpp", "strata", "polystrata"]
 # What a cycled row shows for a saved value: the confs keep the names they always had.
 SHOWN = {"polystrata": "phorelstrata", "strata": "rustingstrata", "strata-poly": "phorelstrata"}
@@ -214,6 +214,8 @@ POLY_EFFORTS = ["default", "none", "low", "medium", "high", "xhigh"]
 # minimal to 0.1, low 0.2, medium 0.4, high 0.9, xhigh and max 0.99, and nothing set to 0.4 (0.2 on a Q2 file);
 # 0.5 sits between medium and high
 INKLING_EFFORTS = ["default", "none", "minimal", "low", "0.5", "medium", "high"]
+# NemoChonk's template raises on anything else, and has no switch to turn thinking off
+NEMO_EFFORTS = ["default", "low", "high", "max"]
 POLY_LOOP = ["off", "stop", "recover"]
 POLY_ANTHROPIC = ["model", "on_request"]
 POLY_VISION = ["cpu", "off"]
@@ -2536,6 +2538,10 @@ so writing one should not require starting a server. Ctrl+R does not clear it.""
 FLASH_NEXT = {"ENGINE": "strata", "CTX": "8192", "THREADS": "12", "STRATA_CHUNK": "512", "STRATA_VRAM_MARGIN": "384"}
 # What the info pane adds to a row for NemoChonk.
 NEMO_NOTES = {
+    "PS_REASONING_EFFORT": "NemoChonk has low, high (its default) and max. Thinking cannot be turned off: low is the "
+                           "lightest.",
+    "REASONING_EFFORT": "NemoChonk has low, high (its default) and max. Thinking cannot be turned off: low is the "
+                        "lightest.",
     "PS_TAIL_SKIP": "WARNING: the effect on NemoChonk's quality is not measured. It uses 10 experts for every token and "
                     "this leaves some of them out, so its answers can get worse. Start at 8 and compare on your own "
                     "benchmark; lower is faster and riskier. 10 or more does nothing. Generation on an RTX 2060 SUPER "
@@ -5186,6 +5192,8 @@ class SettingsScreen(Screen):
         """The values a cycled row offers for this model."""
         if key == "PS_REASONING_EFFORT" and self.model.arch in INKLING_ARCHS:
             return INKLING_EFFORTS
+        if key in ("PS_REASONING_EFFORT", "REASONING_EFFORT") and self.model.arch == "nemochonk":
+            return NEMO_EFFORTS
         if key == "ENGINE":
             return installed_engines() or ENGINES
         if key == "STRATA_BUILD":

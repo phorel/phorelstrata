@@ -358,7 +358,7 @@ def load_shared_settings(path, warn=print) -> dict:
     return out
 
 
-def clean_shared_defaults(d, hy4: bool = False, inkling: bool = False, qwen4: bool = False) -> dict:
+def clean_shared_defaults(d, hy4: bool = False, inkling: bool = False, qwen4: bool = False, mistral: bool = False) -> dict:
     """The settings other apps get (POST /settings): only known keys, each checked; ValueError names a bad one."""
     if d is None:
         return {}
@@ -382,6 +382,9 @@ def clean_shared_defaults(d, hy4: bool = False, inkling: bool = False, qwen4: bo
             elif hy4:                                   # Hy4's template also has max
                 if value not in ("none", "off", "low", "medium", "high", "max"):
                     raise ValueError("reasoning_effort: none, low, medium, high or max")
+            elif mistral:                               # NemoChonk: low, high and max; the others are aliases (frontend._EFFORT_MISTRAL)
+                if value not in ("none", "off", "low", "medium", "high", "xhigh", "max"):
+                    raise ValueError("reasoning_effort: low, high or max")
             elif value not in ("none", "off", "low", "medium", "high", "xhigh"):    # xhigh: Qwen3.8's default level
                 raise ValueError("reasoning_effort: none, low, medium, high or xhigh")
         elif key == "temperature":
