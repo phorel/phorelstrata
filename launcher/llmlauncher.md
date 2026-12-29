@@ -1,6 +1,6 @@
-# llmlauncher
+# llmlauncher - A convenient model starter that remembers your settings, calculates and prefills optimal settings, and loads the model with PhorelStrata, PolyStrata or LLama.cpp.
 
-Pick a gguf, adjust the tunables, start llama-server. Optionally start a second,
+Pick a gguf, adjust the tunables, start the inference server. Optionally start a second,
 smaller model beside it.
 
 ```bash
