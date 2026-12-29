@@ -13,7 +13,7 @@ It will run on any hardware supported by PolyStrata, but specific optimizations 
 
 ## Speeds
 
-In our apples-to-apples benchmark, NemoChonk Nano generates 1.5x faster than PolyStrata, has 8x faster prefull and 3.7x faster image decoding, compared to PolyStrata with optimal settings. With stock settings the difference is even more dramatic.
+In our apples-to-apples benchmark, NemoChonk Nano generates 1.5x faster than PolyStrata, has 8x faster prefull and 3.7x faster image decoding, compared to PolyStrata with optimal settings. Compared to stock settings the difference is even more dramatic.
 
 <img width="2800" height="1596" alt="image" src="https://github.com/user-attachments/assets/a3b4ff69-a4fe-4dde-adcd-3c5efa5ae3e8" />
 
@@ -21,7 +21,7 @@ The speed improvement for Qwen4 is less dramatic, but still a 20% speed increase
 
 <img width="2800" height="964" alt="image" src="https://github.com/user-attachments/assets/f39d6523-eaf1-4ce3-a9cd-089d794954a1" />
 
-
+These results are not cherrypicked or generated with a biased setup. No results were left out to make the graph more favorable, all of the measurements taken are included. As shown, PolyStrata has much deeper dips in speed than PhorelStrata. This is not a measurement artifact, this is a result of what happens when memory runs low, PolyStrata suffers much worse than PhorelStrata, which is highly optimized to handle low-ram situations gracefully. The available RAM was kept at the same level between the tests of both engines.
 
 
 A previous, smaller test got the below results.
