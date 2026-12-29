@@ -21,10 +21,12 @@ It runs many MoE models, but gets the most out of two:
 ## Speed
 
 Compared with PolyStrata poly.18, using settings tuned for the same PC, NemoChonk IQ2_S writes 1.5x faster, reads prompts 8x faster and handles a picture 3.7x faster. With 16 GB of RAM available it writes 3.7x faster.
+As the graph shows, even with larger quants or less available RAM, the speeds stay very steady, while PolyStrata becomes very slow and uneven in those situations.
 
 <img width="2800" height="1596" alt="NemoChonk 95B: speed of PhorelStrata and PolyStrata poly.18" src="https://github.com/user-attachments/assets/a3b4ff69-a4fe-4dde-adcd-3c5efa5ae3e8" />
 
-On Qwen4 it writes about 20% faster. Prompts and pictures are equally fast.
+
+On Qwen4 it writes about 20% faster than tuned PolyStrata. Prompts and pictures are equally fast.
 
 <img width="2800" height="964" alt="Qwen4 35B: speed of PhorelStrata and PolyStrata poly.18" src="https://github.com/user-attachments/assets/f39d6523-eaf1-4ce3-a9cd-089d794954a1" />
 
