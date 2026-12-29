@@ -13,6 +13,15 @@ It will run on any hardware supported by PolyStrata, but specific optimizations 
 
 ## Speeds
 
+In our apples-to-apples benchmark, NemoChonk Nano generates 1.5x faster than PolyStrata, has 8x faster prefull and 3.7x faster image decoding. This is compared to PolyStrata settings tuned for this hardware. With stock settings the difference is much bigger still.
+With Qwen4 the difference is less dramatic, but still gets a 20% speed increase on this class of hardware
+
+<img width="2800" height="1912" alt="image" src="https://github.com/user-attachments/assets/dfc2ec37-65a9-4d44-9dfa-d32d570f1d16" />
+
+
+A previous, smaller test got the below results.
+
+
 <img width="1552" height="662" alt="image" src="https://github.com/user-attachments/assets/66e58795-0a0b-4618-9643-f0c4421cbe03" />
 
 
