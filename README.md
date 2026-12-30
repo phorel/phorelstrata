@@ -44,17 +44,19 @@ Look in PolyStrata's repository for its supported models, its own benchmarks, an
 
 ## How to use it
 
-You need Linux, an NVIDIA RTX 20 card or newer, and a model as a GGUF file, preferably on an SSD. There is no ready-made download yet, so setup compiles the engine. That takes the CUDA 13 toolkit, CMake and a C++20 compiler.
+You need Linux, an NVIDIA RTX 20 card or newer, and a model as a GGUF file, preferably on an SSD. Setup downloads the engine ready-made (beta, built for RTX 20 to 50 cards, but so far only tested on an RTX 2060 SUPER).
 
 **1. Install**
 
 ```bash
 git clone -b phorelstrata https://github.com/phorel/phorelstrata.git
 cd phorelstrata
-./setup.sh --build --custom-gguf /path/to/model.gguf
+./setup.sh --custom-gguf /path/to/model.gguf
 ```
 
 Setup asks a few questions, then starts the model. Next time, `./setup.sh` starts it right away.
+
+To compile the engine yourself, add `--build`. That takes the CUDA 13 toolkit, CMake and a C++20 compiler.
 
 For NemoChonk, setup may warn that you have too little VRAM or RAM. Its estimates are for a larger file (53 GB). The IQ2_S and IQ3_XXS files run on 8 GB VRAM and 32 GB RAM, so you can continue.
 
