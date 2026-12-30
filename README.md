@@ -66,9 +66,11 @@ Add an OpenAI-compatible provider with the address `http://127.0.0.1:8080/v1`. A
 
 **3. Tune it**
 
-The easiest way is the included [launcher](launcher/README.md): the first time you open a model, it suggests settings for your PC. To set them by hand:
+Don't skip this for NemoChonk: on our PC, a fresh install of IQ2_S wrote 22-26 t/s with setup's own settings and 48-52 t/s with the ones below.
 
-Don't skip this for NemoChonk: on our PC, a fresh install of IQ2_S wrote 22-26 t/s with setup's own settings and 48-52 t/s with the ones below. Add them to `"args"` in `terminal/strata-<model>.json`, each word as its own item, and restart. `--max-context` is already there, so change its value.
+The easiest way is the included [launcher](launcher/README.md): the first time you open a model, it suggests settings for your PC.
+
+To set them by hand, add them to `"args"` in `terminal/strata-<model>.json`, each word as its own item, and restart. `--max-context` is already there, so change its value.
 
 ```
 --max-context 96000 --threads 6 --kv q8_0 --vram-reserve-mib 340 --prompt-batch 4096 --ram-experts-mib 17500
