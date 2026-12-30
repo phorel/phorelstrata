@@ -20,15 +20,15 @@ It runs many MoE models, but gets the most out of two:
 
 ## Speed
 
-Compared with PolyStrata poly.18, using settings tuned for the same PC, NemoChonk IQ2_S writes 1.5x faster, reads prompts 8x faster and handles a picture 3.7x faster. With 16 GB of RAM available it writes 3.7x faster.
-As the graph shows, even with larger quants or less available RAM, the speeds stay very steady, while PolyStrata becomes very slow and uneven in those situations.
+All engines use settings tuned for the same PC:
 
-<img width="2800" height="1596" alt="NemoChonk 95B: speed of PhorelStrata and PolyStrata poly.18" src="https://github.com/user-attachments/assets/a3b4ff69-a4fe-4dde-adcd-3c5efa5ae3e8" />
+- **Against PolyStrata poly.18**, NemoChonk IQ2_S writes 1.5x faster, reads prompts 8x faster and handles a picture 3.5x faster. With 16 GB of RAM available it writes 3.2x faster.
+- **Against llama.cpp**, NemoChonk IQ2_S writes 2.3x faster, reads prompts 1.2x faster and handles a picture 1.3x faster. The other tests have not been run on llama.cpp yet.
+- **On Qwen4** it writes about 20% faster than PolyStrata. Prompts and pictures are equally fast.
 
+As the graph shows, with larger quants or less available RAM the speeds hold up much better than PolyStrata's, which becomes very slow and uneven in those situations.
 
-On Qwen4 it writes about 20% faster than tuned PolyStrata. Prompts and pictures are equally fast.
-
-<img width="2800" height="964" alt="Qwen4 35B: speed of PhorelStrata and PolyStrata poly.18" src="https://github.com/user-attachments/assets/f39d6523-eaf1-4ce3-a9cd-089d794954a1" />
+<img width="2800" alt="Speed of PhorelStrata, PolyStrata poly.18 and llama.cpp with 8 GB VRAM, all tuned" src="docs/images/speed-tuned.png" />
 
 Slow runs are included in the averages, and each dot is one run. All of this was measured on one PC: RTX 2060 SUPER 8 GB, Ryzen 5 3600, 32 GB of RAM, Linux. Newer cards will probably gain less on prompts, because part of that speedup is specific to RTX 20 cards. Results from other PCs are very welcome.
 
