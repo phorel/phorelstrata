@@ -7,7 +7,7 @@ PhorelStrata is made for models that don't fit in your VRAM, or not even in your
 
 It runs many MoE models, but gets the most out of two:
 
-- **Mistral NemoChonk Nano 95B A7B**: 50-55 t/s on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4 (ISTA IQ2_S, a 34 GB file).
+- **Mistral NemoChonk Nano 95B A7B**: 50-55 t/s on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4 (ISTA IQ2_S, a 34 GB file as well as IQ3_XSS).
 - **Qwen4 35B A3B**: 92 t/s at IQ4_XS on the same PC (or well over 100 t/s when using `--tail-skip`, which may cost some accuracy.
 
 ## What makes it different
