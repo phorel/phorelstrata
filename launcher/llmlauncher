@@ -34,7 +34,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -3217,7 +3217,7 @@ def save_favorites(names: set[str]) -> None:
     tmp.replace(FAV_FILE)
 
 
-def load_models() -> list[Model]:
+def load_models(progress: Callable[[], None] = lambda: None) -> list[Model]:
     if not MODEL_DIR.is_dir():
         return []
     # One level down as well, so a model can sit in a folder with its mmproj.
@@ -3225,8 +3225,12 @@ def load_models() -> list[Model]:
     # projectors: neither is a model you can serve. A symlink whose target was
     # deleted is listed by glob but cannot be read, so it is skipped.
     paths = sorted(list(MODEL_DIR.glob("*.gguf")) + list(MODEL_DIR.glob("*/*.gguf")))
-    return [Model(p) for p in paths
-            if p.exists() and not p.name.startswith("ggml-vocab-") and "mmproj" not in p.name.lower()]
+    models = []
+    for p in paths:
+        if p.exists() and not p.name.startswith("ggml-vocab-") and "mmproj" not in p.name.lower():
+            models.append(Model(p))
+            progress()
+    return models
 
 
 # --- validation --------------------------------------------------------- #
@@ -5914,7 +5918,13 @@ class LlamaLauncher(App):
 
 def main() -> int:
     dry = "--dry-run" in sys.argv[1:]
-    argv = LlamaLauncher(load_models(), dry).run()
+    # Reading every model's header takes seconds the first time; on stderr, so --dry-run prints only the command.
+    say = functools.partial(print, end="", file=sys.stderr, flush=True)
+    say(f"LLMLauncher v{VERSION} - Interactive launcher for PhorelStrata, PolyStrata, RustingStrata and llama.cpp\n\n"
+        "Building menu, one moment..")
+    models = load_models(lambda: say("."))
+    say("\n")
+    argv = LlamaLauncher(models, dry).run()
     if not argv:
         return 0
     print(shlex.join(argv))
