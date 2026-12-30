@@ -1,5 +1,9 @@
-<img width="1600" height="385" alt="logo-dark" src="https://github.com/user-attachments/assets/8e9cfb0a-05d5-49d9-8e9b-fcb17701bebd" />
-<br>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/phorelstrata-dark.svg">
+    <img alt="PhorelStrata" src="docs/images/phorelstrata-light.svg" width="800">
+  </picture>
+</p>
 <br>
 <h1 align="center">An inference engine that runs MoE models at high speeds on hardware with limited VRAM and RAM.</h1>
 
@@ -7,8 +11,8 @@ PhorelStrata is made for models that don't fit in your VRAM, or not even in your
 
 It runs many MoE models, but gets the most out of two:
 
-- **Mistral NemoChonk Nano 95B A7B**: 50-55 t/s on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4 (ISTA IQ2_S, a 34 GB file as well as IQ3_XSS).
-- **Qwen4 35B A3B**: 92 t/s at IQ4_XS on the same PC (or well over 100 t/s when using `--tail-skip`, which may cost some accuracy.
+- **Mistral NemoChonk Nano 95B A7B**: 55 t/s with ISTA's IQ2_S (a 34 GB file) and 48 t/s with IQ3_XXS (37 GB), on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4.
+- **Qwen4 35B A3B**: 92 t/s at IQ4_XS on the same PC (or well over 100 t/s when using `--tail-skip`, which may cost some accuracy).
 
 ## What makes it different
 

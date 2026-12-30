@@ -186,7 +186,7 @@ class UpdatePull(unittest.TestCase):
             self.assertEqual(rc, 1)
             call.assert_not_called()
             self.assertIn("This folder is on a fixed release, not a branch", out)
-            self.assertIn("git checkout main", out)
+            self.assertIn("git checkout phorelstrata", out)
             self.assertIn(again, out)
             self.assertNotIn("git status", out)
             self.assertNotIn("Files you changed", out)
@@ -302,7 +302,7 @@ class UpdatePull(unittest.TestCase):
         (zipped / "CMakeLists.txt").write_text("project(strata VERSION 0.1.0)\n", encoding="utf-8")
         rc, call, out = self.update(zipped, zipped / "setup.py")
         self.assertIsNone(rc)
-        self.assertIn("https://github.com/simplexai-labs/PolyStrata/archive/refs/heads/main.zip", out)   # PolyStrata's, not the Strata project's
+        self.assertIn("https://github.com/phorel/phorelstrata/archive/refs/heads/phorelstrata.zip", out)   # this fork's
 
     def test_an_installed_terminal_neither_pulls_nor_talks(self):
         installed = self.tmp / "install" / "terminal" / "0.2.16"

@@ -329,7 +329,7 @@ class FromARelease(unittest.TestCase):
         url = subprocess.run([sys.executable, "-c", "import setup; print(setup.POLY_PREBUILT_URL)"], cwd=ROOT, env=env,
                              capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(setup.release_of(url),
-                         ("https://api.github.com/repos/simplexai-labs/PolyStrata/releases", None))
+                         ("https://api.github.com/repos/phorel/phorelstrata/releases", None))
 
     def test_the_published_sha256_is_checked_for_that_tag(self):
         sha = hashlib.sha256(self.zip.read_bytes()).hexdigest()

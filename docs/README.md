@@ -1,14 +1,14 @@
 # PolyStrata guides
 
-**New here? Start with [Installing PolyStrata](INSTALL.md).** Download PolyStrata and run `START-HERE.bat` (Windows) or `./setup.sh` (Linux, Mac): it installs the model and the engine and starts it. The models themselves are in the [README](../README.md#which-model-should-i-pick).
+**New here? Start with [Installing PolyStrata](INSTALL.md).** Download PolyStrata and run `START-HERE.bat` (Windows) or `./setup.sh` (Linux, Mac): it installs the model and the engine and starts it. The models themselves are in [PolyStrata's README](https://github.com/simplexai-labs/PolyStrata#which-model-should-i-pick).
 
 ## Use PolyStrata
 
 | I want to… | Guide |
 | --- | --- |
 | Install or update | [Installing PolyStrata](INSTALL.md) |
-| Choose a model and check memory | [The README](../README.md#which-model-should-i-pick), each model's page and, for Qwen3.8-Flash-Next, [MODELS.md](MODELS.md) |
-| See what each model needs | [The README](../README.md#what-you-need) and [BACKENDS.md](BACKENDS.md#install) |
+| Choose a model and check memory | [PolyStrata's README](https://github.com/simplexai-labs/PolyStrata#which-model-should-i-pick), each model's page and, for Qwen3.8-Flash-Next, [MODELS.md](MODELS.md) |
+| See what each model needs | [PolyStrata's README](https://github.com/simplexai-labs/PolyStrata#what-you-need) and [BACKENDS.md](BACKENDS.md#install) |
 | Chat or benchmark from the command line | [The terminal](INSTALL.md#the-terminal) |
 | Connect a coding tool | [Connecting apps](DETAILS.md#connecting-apps) |
 | Fix an install or startup problem | [Troubleshooting](TROUBLESHOOTING.md) |
