@@ -194,6 +194,8 @@ LABELS_FILE = CONF_DIR / "labels.json"
 BENCH_FILE = CONF_DIR / "bench.json"
 # How the model list was last sorted.
 VIEW_FILE = CONF_DIR / "view.json"
+# What gguf_info read from each file, so that a start only reads new and changed ones.
+INFO_FILE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "llama-launch" / "gguf-info.json"
 
 CACHE_TYPES = ["f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"]
 LOAD_MODES = ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
@@ -2621,7 +2623,43 @@ PRESERVE_VARS = ("preserve_thinking", "clear_thinking",
 
 
 @functools.lru_cache(maxsize=None)
+def saved_info() -> dict[str, list]:
+    """INFO_FILE's entries, path: [mtime, size, Info]; none when another version wrote them."""
+    try:
+        data = json.loads(INFO_FILE.read_text())
+        return data["files"] if data["version"] == [VERSION, *Info._fields] else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def save_info() -> None:
+    files = {p: entry for p, entry in saved_info().items() if os.path.exists(p)}
+    try:
+        INFO_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = INFO_FILE.with_name(f"{INFO_FILE.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"version": [VERSION, *Info._fields], "files": files}))
+        tmp.replace(INFO_FILE)
+    except OSError:
+        pass    # only costs time at the next start
+
+
+@functools.lru_cache(maxsize=None)
 def gguf_info(path: Path) -> Info:
+    """read_gguf, or what it found earlier when the file has not changed since."""
+    try:
+        st = path.stat()
+    except OSError:
+        return Info()
+    entry = saved_info().get(str(path))
+    if entry and entry[:2] == [st.st_mtime_ns, st.st_size]:
+        return Info(*entry[2])
+    info = read_gguf(path)
+    if info.params:    # read to the end; a file that could not be read is tried again
+        saved_info()[str(path)] = [st.st_mtime_ns, st.st_size, info]
+    return info
+
+
+def read_gguf(path: Path) -> Info:
     """Facts read out of the file, never guessed from its name.
 
     --n-cpu-moe is meaningless on a dense model and stops it launching, not one
@@ -2646,8 +2684,15 @@ def gguf_info(path: Path) -> Info:
                     rstr()
                 elif t == 9:
                     et, n = struct.unpack("<IQ", f.read(12))
-                    for _ in range(n):
-                        skip(et)
+                    if et in FIXED:
+                        f.seek(FIXED[et] * n, 1)
+                    elif et == 8:    # the tokenizer: hundreds of thousands of short strings
+                        read, size = f.read, struct.Struct("<Q").unpack
+                        for _ in range(n):
+                            read(*size(read(8)))    # struct.error at the end of a cut-off file
+                    else:
+                        for _ in range(n):
+                            skip(et)
                 else:
                     f.read(FIXED[t])
 
@@ -2691,7 +2736,7 @@ def gguf_info(path: Path) -> Info:
                 if ttype in PRISM_TYPES:
                     found["prism"] = 1
             found["params"] = params
-    except (OSError, struct.error, KeyError):
+    except (OSError, struct.error, KeyError, OverflowError):
         pass
     return Info(**found)
 
@@ -3230,6 +3275,7 @@ def load_models(progress: Callable[[], None] = lambda: None) -> list[Model]:
         if p.exists() and not p.name.startswith("ggml-vocab-") and "mmproj" not in p.name.lower():
             models.append(Model(p))
             progress()
+    save_info()
     return models
 
 
@@ -5918,7 +5964,7 @@ class LlamaLauncher(App):
 
 def main() -> int:
     dry = "--dry-run" in sys.argv[1:]
-    # Reading every model's header takes seconds the first time; on stderr, so --dry-run prints only the command.
+    # Reading many models' headers takes seconds the first time; on stderr, so --dry-run prints only the command.
     say = functools.partial(print, end="", file=sys.stderr, flush=True)
     say(f"LLMLauncher v{VERSION} - Interactive launcher for PhorelStrata, PolyStrata, RustingStrata and llama.cpp\n\n"
         "Building menu, one moment..")
