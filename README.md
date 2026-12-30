@@ -56,17 +56,21 @@ cd phorelstrata
 
 Setup asks a few questions, then starts the model. Next time, `./setup.sh` starts it right away.
 
+For NemoChonk, setup may warn that you have too little VRAM or RAM. Its estimates are for a larger file (53 GB). The IQ2_S and IQ3_XXS files run on 8 GB VRAM and 32 GB RAM, so you can continue.
+
 **2. Connect your app**
 
 Add an OpenAI-compatible provider with the address `http://127.0.0.1:8080/v1`. Any API key and model name work. Apps for Anthropic's API use `http://127.0.0.1:8080`. Open that address in a browser to see a live monitor.
 
 **3. Tune it**
 
-The settings are under `"args"` in `terminal/strata-<model>.json`. These gave the NemoChonk IQ2_S speeds above:
+Don't skip this for NemoChonk: on our PC, a fresh install of IQ2_S wrote 22-26 t/s with setup's own settings and 48-52 t/s with the ones below. Add them to `"args"` in `terminal/strata-<model>.json`, each word as its own item, and restart. `--max-context` is already there, so change its value.
 
 ```
 --max-context 96000 --threads 6 --kv q8_0 --vram-reserve-mib 340 --prompt-batch 4096 --ram-experts-mib 17500
 ```
+
+As written in the file: `"--threads", "6", "--kv", "q8_0"` and so on.
 
 - `--threads`: the number of physical CPU cores.
 - `--ram-experts-mib`: how much RAM is locked for experts. 17500 is for 32 GB of RAM; use about 10500 with 16 GB available.
