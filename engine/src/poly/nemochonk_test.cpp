@@ -108,7 +108,7 @@ constexpr uint32_t kGdpR = 3;
 constexpr uint32_t kGdpInner = kGdpHeads * kGdpVDim;
 constexpr uint32_t kGdpChannels = kGdpHeads * (kGdpDim + kGdpR * (kGdpDim + kGdpVDim));
 
-void add_attn_tensors(GgufBuilder& b, uint32_t il, uint32_t seed) {
+void add_attn_tensors(GgufBuilder& b, uint32_t il, uint32_t seed, bool f32_idx_proj = false) {
     const std::string p = "blk." + std::to_string(il) + ".";
     b.add_q8_0_tensor(p + "attn_q.weight", {kEmbd, kHeadAttn * kHeadDim}, seed + 1);
     b.add_q8_0_tensor(p + "attn_k.weight", {kEmbd, kKvAttn * kHeadDim}, seed + 2);
@@ -118,7 +118,12 @@ void add_attn_tensors(GgufBuilder& b, uint32_t il, uint32_t seed) {
     b.add_f32_tensor(p + "indexer.k_norm.weight", {kIdxDim}, 1.0f);
     b.add_f32_tensor(p + "indexer.k_norm.bias", {kIdxDim}, 0.0f);
     b.add_q8_0_tensor(p + "indexer.attn_q_b.weight", {kEmbd, kIdxHeads * kIdxDim}, seed + 6);
-    b.add_q8_0_tensor(p + "indexer.proj.weight", {kEmbd, kIdxHeads}, seed + 7);
+    if (f32_idx_proj) {
+        b.add_f32_tensor_data(p + "indexer.proj.weight", {kEmbd, kIdxHeads},
+                              make_f32(kEmbd * kIdxHeads, seed + 7, 0.25f));
+    } else {
+        b.add_q8_0_tensor(p + "indexer.proj.weight", {kEmbd, kIdxHeads}, seed + 7);
+    }
     b.add_f32_tensor(p + "indexer.q_norm.weight", {kEmbd}, 1.0f);
     b.add_f32_tensor(p + "indexer.q_norm.bias", {kEmbd}, 0.0f);
 }
@@ -145,7 +150,7 @@ void add_moe_tensors(GgufBuilder& b, uint32_t il, bool is_draft, uint32_t seed) 
     b.add_q8_0_tensor(p + "ffn_down_exps.weight", {kFfExp, kLatent, kExp}, seed + 17);
 }
 
-void write_synthetic_nemochonk(const fs::path& model_path, const fs::path& draft_path) {
+void write_synthetic_nemochonk(const fs::path& model_path, const fs::path& draft_path, bool f32_idx_proj = false) {
     // 4 trunk layers: 0=GDP+Dense, 1=GDP+MoE, 2=Attn+MoE, 3=GDP+None
     GgufBuilder m;
     m.add_str("general.architecture", "nemochonk");
@@ -193,7 +198,7 @@ void write_synthetic_nemochonk(const fs::path& model_path, const fs::path& draft
         m.add_f32_tensor_data(p + "hc_attn_mix.weight", {3, 3},
                               {0.8f, 0.1f, 0.1f, 0.1f, 0.8f, 0.1f, 0.1f, 0.1f, 0.8f});
         if (il == 2) {
-            add_attn_tensors(m, il, sd);
+            add_attn_tensors(m, il, sd, f32_idx_proj);
         } else {
             const uint64_t hd = kGdpHeads * kGdpDim;
             const uint64_t hv = kGdpHeads * kGdpVDim;
@@ -233,7 +238,7 @@ void write_synthetic_nemochonk(const fs::path& model_path, const fs::path& draft
     d.add_f32_tensor(dp + "nextn.hnorm.weight", {kEmbd}, 1.0f);
     d.add_f32_tensor(dp + "nextn.shared_head_norm.weight", {kEmbd}, 1.0f);
     d.add_f32_tensor(dp + "attn_norm.weight", {kEmbd}, 1.0f);
-    add_attn_tensors(d, kLayers, 5100);
+    add_attn_tensors(d, kLayers, 5100, f32_idx_proj);
     add_moe_tensors(d, kLayers, true, 5200);
     d.write(draft_path);
 }
@@ -978,6 +983,133 @@ void test_tc_prompt_attention() {
     std::printf("PASS: SM80+ TC prompt attention (FP16 max_diff=%.2e, Q8_0 max_diff=%.2e)\n", d_fp16, d_q8);
 }
 
+void test_tc_idx_score4() {
+    cudaStream_t st = nullptr;
+    CHECK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess, "idx tc stream");
+    constexpr int kRows = 64;
+    constexpr int kPos = 512;
+    constexpr int kPool = kPos + kRows;
+    constexpr int kStride = 768;
+    constexpr int kDim = 128;
+    constexpr int kHeads = 4;
+    const float wscale = 1.0f / std::sqrt((float) (kDim * kHeads));
+
+    auto h_q = make_f32((size_t) kRows * kHeads * kDim, 9301, 1.5f);
+    auto h_w = make_f32((size_t) kRows * kHeads, 9302, 0.8f);
+    auto h_kf = make_f32((size_t) kPool * kDim, 9303, 1.2f);
+
+    float *dq = nullptr, *dw = nullptr, *dkf = nullptr, *dsc_tc = nullptr, *dsc_ref = nullptr;
+    uint16_t* dk16 = nullptr;
+    const size_t sc_elems = (size_t) kRows * kStride;
+    CHECK(cudaMalloc(&dq, h_q.size() * sizeof(float)) == cudaSuccess, "malloc idx dq");
+    CHECK(cudaMalloc(&dw, h_w.size() * sizeof(float)) == cudaSuccess, "malloc idx dw");
+    CHECK(cudaMalloc(&dkf, h_kf.size() * sizeof(float)) == cudaSuccess, "malloc idx dkf");
+    CHECK(cudaMalloc(&dk16, (size_t) kPool * kDim * sizeof(uint16_t)) == cudaSuccess, "malloc idx dk16");
+    CHECK(cudaMalloc(&dsc_tc, sc_elems * sizeof(float)) == cudaSuccess, "malloc idx sc_tc");
+    CHECK(cudaMalloc(&dsc_ref, sc_elems * sizeof(float)) == cudaSuccess, "malloc idx sc_ref");
+    CHECK(cudaMemset(dsc_tc, 0, sc_elems * sizeof(float)) == cudaSuccess, "zero sc_tc");
+    CHECK(cudaMemset(dsc_ref, 0, sc_elems * sizeof(float)) == cudaSuccess, "zero sc_ref");
+    CHECK(cudaMemcpy(dq, h_q.data(), h_q.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess, "H2D idx q");
+    CHECK(cudaMemcpy(dw, h_w.data(), h_w.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess, "H2D idx w");
+    CHECK(cudaMemcpy(dkf, h_kf.data(), h_kf.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess, "H2D idx k");
+    store_f16(dkf, dk16, kDim, 0, kPool, st);
+
+    nemochonk::idx_score4(dq, dw, dk16, dsc_tc, kStride, kRows, kPos, wscale, st);
+    nemochonk::idx_score_f16(dq, dw, dk16, dsc_ref, kStride, kDim, kHeads, kPos, kRows, wscale, st);
+    CHECK(cudaStreamSynchronize(st) == cudaSuccess, "sync idx tc");
+
+    std::vector<float> s_tc(sc_elems), s_ref(sc_elems);
+    CHECK(cudaMemcpy(s_tc.data(), dsc_tc, sc_elems * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H sc_tc");
+    CHECK(cudaMemcpy(s_ref.data(), dsc_ref, sc_elems * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H sc_ref");
+    float mx = 0.0f;
+    for (int r = 0; r < kRows; ++r) {
+        for (int p = 0; p <= kPos + r; ++p) {
+            const size_t idx = (size_t) r * kStride + (size_t) p;
+            CHECK(std::isfinite(s_tc[idx]), "idx tc score finite");
+            mx = std::max(mx, std::fabs(s_tc[idx] - s_ref[idx]));
+        }
+    }
+    CHECK(mx < 1e-3f, "SM80+ TC idx_score4 matches scalar idx_score_f16");
+    for (void* p : {(void*) dq, (void*) dw, (void*) dkf, (void*) dk16, (void*) dsc_tc, (void*) dsc_ref}) cudaFree(p);
+    cudaStreamDestroy(st);
+    std::printf("PASS: SM80+ TC idx_score4 parity (max_diff=%.2e)\n", mx);
+}
+
+void test_dsa_dense_skip_and_crossing(const fs::path& model_path, const fs::path& draft_path) {
+    // kIdxTopK == 8 in synthetic NemoChonk:
+    //   - pos in [0, 8): pure dense (dense == n), indexer query/weight projection skipped completely;
+    //   - pos=0, n=12: crossing chunk (dense == 8, idx_n == 4), indexer query/weight restricted to [8, 12);
+    //   - pos >= 8: pure sparse (dense == 0).
+    // Verify token-by-token (n=1 across pos=0..15) matches batched crossing (n=12 + n=4) and pure-dense (n=6 + n=6 + n=4).
+    const std::vector<int32_t> seq = {2, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57, 61};
+
+    Options o1 = base_opts(model_path);
+    o1.draft_model = draft_path.string();
+    auto e_tok = Engine::open(o1);
+    std::vector<float> ref_logits((size_t) e_tok->n_vocab());
+    for (size_t i = 0; i < seq.size(); ++i) {
+        e_tok->eval(&seq[i], 1, i + 1 == seq.size());
+    }
+    std::memcpy(ref_logits.data(), e_tok->logits(), ref_logits.size() * sizeof(float));
+
+    // Batched crossing chunk [0..12) (dense=8, sparse=4) + sparse [12..16).
+    auto e_cross = Engine::open(o1);
+    e_cross->eval(seq.data(), 12, false);
+    e_cross->eval(seq.data() + 12, 4, true);
+    const float d_cross = max_abs_diff(ref_logits.data(), e_cross->logits(), e_tok->n_vocab());
+    CHECK(d_cross < 1e-3f, "DSA crossing chunk matches token-by-token logits");
+    CHECK(most_likely(ref_logits.data(), e_tok->n_vocab()) == most_likely(e_cross->logits(), e_tok->n_vocab()),
+          "DSA crossing chunk top-1 matches token-by-token");
+
+    // Two-stage dense->crossing->sparse: [0..6) pure dense, [6..12) crossing (dense=2, sparse=4), [12..16) sparse.
+    auto e_split = Engine::open(o1);
+    e_split->eval(seq.data(), 6, false);
+    e_split->eval(seq.data() + 6, 6, false);
+    e_split->eval(seq.data() + 12, 4, true);
+    const float d_split = max_abs_diff(ref_logits.data(), e_split->logits(), e_tok->n_vocab());
+    CHECK(d_split < 1e-3f, "DSA pure-dense + crossing + sparse matches token-by-token logits");
+    CHECK(most_likely(ref_logits.data(), e_tok->n_vocab()) == most_likely(e_split->logits(), e_tok->n_vocab()),
+          "DSA split top-1 matches token-by-token");
+
+    // Also verify MTP draft block (blk.4 attn) across dense pos=4 and sparse pos=12.
+    auto e_draft_dense = Engine::open(o1);
+    e_draft_dense->eval(seq.data(), 4, true);
+    const int32_t td0 = most_likely(e_draft_dense->logits(), e_draft_dense->n_vocab());
+    float pd0 = 0.0f;
+    const int32_t gd0 = e_draft_dense->draft(td0, 0, &pd0);
+    CHECK(gd0 >= 0 && gd0 < e_draft_dense->n_vocab() && std::isfinite(pd0), "dense-regime MTP draft valid");
+
+    // Cross into sparse regime on the same engine (proves idx_keys were stored during dense pos=0..3).
+    e_draft_dense->eval(seq.data() + 4, 8, true);
+    const int32_t ts0 = most_likely(e_draft_dense->logits(), e_draft_dense->n_vocab());
+    float ps0 = 0.0f;
+    const int32_t gs0 = e_draft_dense->draft(ts0, 0, &ps0);
+    CHECK(gs0 >= 0 && gs0 < e_draft_dense->n_vocab() && std::isfinite(ps0), "sparse-regime MTP draft after dense valid");
+
+    // Also exercise the real NemoChonk GGUF layout where indexer.proj.weight is F32 (so n==1 fuses 4 quantized
+    // projections and runs F32 idx_proj separately only for pos >= kIdxTopK, while n>1 keeps wide_mma/lin dispatch).
+    TempDir f32_tmp;
+    const fs::path m_f32 = f32_tmp.path / "nemochonk_f32_idxproj.gguf";
+    const fs::path d_f32 = f32_tmp.path / "nemochonk_f32_idxproj_mtp.gguf";
+    write_synthetic_nemochonk(m_f32, d_f32, /*f32_idx_proj=*/true);
+    Options of = base_opts(m_f32);
+    of.draft_model = d_f32.string();
+    auto ef_tok = Engine::open(of);
+    std::vector<float> ef_ref((size_t) ef_tok->n_vocab());
+    for (size_t i = 0; i < seq.size(); ++i) ef_tok->eval(&seq[i], 1, i + 1 == seq.size());
+    std::memcpy(ef_ref.data(), ef_tok->logits(), ef_ref.size() * sizeof(float));
+    auto ef_cross = Engine::open(of);
+    ef_cross->eval(seq.data(), 12, false);
+    ef_cross->eval(seq.data() + 12, 4, true);
+    const float d_f32_cross = max_abs_diff(ef_ref.data(), ef_cross->logits(), ef_tok->n_vocab());
+    CHECK(d_f32_cross < 1e-3f, "F32 idx_proj DSA crossing chunk matches token-by-token logits");
+    CHECK(most_likely(ef_ref.data(), ef_tok->n_vocab()) == most_likely(ef_cross->logits(), ef_tok->n_vocab()),
+          "F32 idx_proj DSA crossing chunk top-1 matches token-by-token");
+
+    std::printf("PASS: DSA dense-skip & crossing-chunk parity (cross=%.2e, split=%.2e, f32_idxproj=%.2e)\n",
+                d_cross, d_split, d_f32_cross);
+}
+
 }  // namespace
 
 int main() {
@@ -995,6 +1127,7 @@ int main() {
     test_forward_splits_and_cache_lifecycle(model_path, draft_path);
     test_tail_skip(model_path);
     test_ram_keeper(model_path);
+    test_dsa_dense_skip_and_crossing(model_path, draft_path);
     test_mtp_window_rollback_and_draft_step(model_path, draft_path);
     test_kv_q8_and_snapshot_roundtrip(model_path, draft_path);
     test_restore_after_kv_trim(model_path);
