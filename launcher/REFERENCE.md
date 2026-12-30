@@ -34,7 +34,7 @@ cores and the kind of drive the models are on, from `nvidia-smi`, `/proc` and `/
 `~/.config/llama-launch/setup.json`. Only engines that are there are offered on the settings screen.
 
 **Autofill** (`F6` on the settings screen) suggests the settings that depend on the PC: engine, context, CPU threads,
-GPU and CPU layers, memory limits, and for NemoChonk the prompt batch and the RAM held for experts. It is offered once
+GPU and CPU layers, memory limits, and for NemoChonk the prompt batch, the VRAM reserve and the RAM held for experts. It is offered once
 by itself for a model without saved settings, and can be repeated at any time. It lists each change with the old value
 and the reason; `Space` unticks a row, `Enter` applies the rest, `Esc` changes nothing. Values come from the setup
 screen, and from detection where a field there is blank. "measured" means tested on an RTX 2060 SUPER with 32 GB of
