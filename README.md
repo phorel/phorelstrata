@@ -24,13 +24,19 @@ It runs many MoE models, but gets the most out of two:
 
 ## Speed
 
-All engines use settings tuned for the same PC:
+All engines use settings tuned for the same PC.
+
+**Against PolyStrata poly.19**, the newest version we tested, NemoChonk IQ2_S writes 1.7x faster at 96K context, reads prompts 8.6x faster and handles a picture 3x faster:
+
+<img width="2800" alt="Speed of PhorelStrata 0.2.0 and PolyStrata poly.19 at 96K and 128K context, on NemoChonk IQ2_S" src="docs/images/speed-poly19.png" />
+
+PhorelStrata 0.2.1 is as fast as 0.2.0 on this PC. The earlier tests cover more models, llama.cpp and low RAM:
 
 - **Against PolyStrata poly.18**, NemoChonk IQ2_S writes 1.5x faster, reads prompts 8x faster and handles a picture 3.5x faster. With 16 GB of RAM available it writes 3.2x faster.
 - **Against llama.cpp**, NemoChonk IQ2_S writes 2.3x faster, reads prompts 1.2x faster and handles a picture 1.3x faster. The other tests have not been run on llama.cpp yet.
 - **On Qwen4** it writes about 20% faster than PolyStrata. Prompts and pictures are equally fast.
 
-As the graph shows, with larger quants or less available RAM the speeds hold up much better than PolyStrata's, which becomes very slow and uneven in those situations.
+As the next graph shows, with larger quants or less available RAM the speeds hold up much better than PolyStrata's, which becomes very slow and uneven in those situations.
 
 <img width="2800" alt="Speed of PhorelStrata, PolyStrata poly.18 and llama.cpp with 8 GB VRAM, all tuned" src="docs/images/speed-tuned.png" />
 
