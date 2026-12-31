@@ -3694,6 +3694,68 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                 copy_list.emplace_back(sl, c.e);
             }
         }
+        // The uploads start here, before the routes are grouped: st_ has passed moe_ev_, so no earlier prompt chunk still
+        // reads the stage.
+        static const bool route_stats = [] {
+            const char* v = std::getenv("STRATA_NEMO_ROUTES");
+            return v != nullptr && v[0] != '0';
+        }();
+        cudaError_t copy_err = cudaSuccess;
+        std::atomic<double> copy_elapsed{0.0};
+        const double copy_t0 = route_stats ? nemo_now_ms() : 0.0;
+        std::jthread copy_thr;   // after all it uses: an error below joins it before they go
+        if (!copy_list.empty()) {
+            const int copy_dev = device_;
+            copy_thr = std::jthread([&, copy_dev]() {
+                const cudaStream_t cst = cs(gqa_copy_st_);
+#if defined(__linux__)
+                // All of the layer's reads are asked for at once: experts that are not in RAM came in a page fault
+                // at a time, one after the other.
+                const auto want = [](const uint8_t* p, size_t bytes) {
+                    const uintptr_t pg = 4096, lo = (uintptr_t) p & ~(pg - 1);
+                    (void) ::madvise((void*) lo, (uintptr_t) p + bytes - lo, MADV_WILLNEED);
+                };
+                for (const auto& cp : copy_list) {
+                    if (mirror(il, cp.second)) continue;
+                    want(L.exp_gate + (size_t) cp.second * L.gu_stride, L.gu_bytes);
+                    want(L.exp_down + (size_t) cp.second * L.d_bytes, L.d_bytes);
+                }
+#endif
+                std::atomic<size_t> next{0};
+                std::atomic<int> failed{(int) cudaSuccess};
+                const auto run = [&](int t) {
+                    cudaError_t err = cudaSetDevice(copy_dev);
+                    for (size_t mine = 0; err == cudaSuccess && failed.load() == (int) cudaSuccess; ++mine) {
+                        const size_t ci = next.fetch_add(1);
+                        if (ci >= copy_list.size()) return;
+                        const size_t e = (size_t) copy_list[ci].second;
+                        uint8_t* const to = (uint8_t*) gqa_stage_ + (size_t) copy_list[ci].first * gqa_slot_stride_;
+                        if (const uint8_t* m = mirror(il, (int) e)) {
+                            --mine;
+                            err = cudaMemcpyAsync(to, m, L.gu2() + L.d_bytes, cudaMemcpyHostToDevice, cst);
+                            continue;
+                        }
+                        const int buf = 2 * t + (int) (mine & 1u);
+                        const cudaEvent_t ev = (cudaEvent_t) gqa_copy_ev_[buf];
+                        if (mine >= 2 && (err = cudaEventSynchronize(ev)) != cudaSuccess) break;
+                        uint8_t* const b = (uint8_t*) gqa_copy_bounce_ + (size_t) buf * gqa_slot_stride_;
+                        std::memcpy(b, L.exp_gate + e * L.gu_stride, L.gu_bytes);
+                        std::memcpy(b + L.gu2(), L.exp_down + e * L.d_bytes, L.d_bytes);
+                        err = cudaMemcpyAsync(to, b, L.gu2() + L.d_bytes, cudaMemcpyHostToDevice, cst);
+                        if (err == cudaSuccess) err = cudaEventRecord(ev, cst);
+                    }
+                    if (err != cudaSuccess) failed.store((int) err);
+                };
+                std::vector<std::jthread> more;
+                for (int t = 1; t < kCopyThreads && (size_t) t < copy_list.size(); ++t) more.emplace_back(run, t);
+                run(0);
+                more.clear();
+                copy_err = (cudaError_t) failed.load();
+                const cudaError_t done = cudaStreamSynchronize(cst);
+                if (copy_err == cudaSuccess) copy_err = done;
+                if (route_stats) copy_elapsed.store(nemo_now_ms() - copy_t0, std::memory_order_relaxed);
+            });
+        }
         int n_selected_stream = 0;
         for (int e = 0; e < n_expert_; ++e)
             if (s_slot_[(size_t) e] >= 0) ++n_selected_stream;
@@ -3876,66 +3938,6 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
             ck(cudaMemsetAsync(latent_out_, 0, nl * sizeof(float), cs(st_)), "latent out zero");
             for (int ci = 0; ci < n_res_chunks; ++ci) launch_chunk(ci);
             flush_gpu_queue(st_);
-        }
-        static const bool route_stats = [] {
-            const char* v = std::getenv("STRATA_NEMO_ROUTES");
-            return v != nullptr && v[0] != '0';
-        }();
-        std::thread copy_thr;
-        cudaError_t copy_err = cudaSuccess;
-        std::atomic<double> copy_elapsed{0.0};
-        const double copy_t0 = route_stats ? nemo_now_ms() : 0.0;
-        if (!copy_list.empty()) {
-            const int copy_dev = device_;
-            copy_thr = std::thread([&, copy_dev]() {
-                const cudaStream_t cst = cs(gqa_copy_st_);
-#if defined(__linux__)
-                // All of the layer's reads are asked for at once: experts that are not in RAM came in a page fault
-                // at a time, one after the other.
-                const auto want = [](const uint8_t* p, size_t bytes) {
-                    const uintptr_t pg = 4096, lo = (uintptr_t) p & ~(pg - 1);
-                    (void) ::madvise((void*) lo, (uintptr_t) p + bytes - lo, MADV_WILLNEED);
-                };
-                for (const auto& cp : copy_list) {
-                    if (mirror(il, cp.second)) continue;
-                    want(L.exp_gate + (size_t) cp.second * L.gu_stride, L.gu_bytes);
-                    want(L.exp_down + (size_t) cp.second * L.d_bytes, L.d_bytes);
-                }
-#endif
-                std::atomic<size_t> next{0};
-                std::atomic<int> failed{(int) cudaSuccess};
-                const auto run = [&](int t) {
-                    cudaError_t err = cudaSetDevice(copy_dev);
-                    for (size_t mine = 0; err == cudaSuccess && failed.load() == (int) cudaSuccess; ++mine) {
-                        const size_t ci = next.fetch_add(1);
-                        if (ci >= copy_list.size()) return;
-                        const size_t e = (size_t) copy_list[ci].second;
-                        uint8_t* const to = (uint8_t*) gqa_stage_ + (size_t) copy_list[ci].first * gqa_slot_stride_;
-                        if (const uint8_t* m = mirror(il, (int) e)) {
-                            --mine;
-                            err = cudaMemcpyAsync(to, m, L.gu2() + L.d_bytes, cudaMemcpyHostToDevice, cst);
-                            continue;
-                        }
-                        const int buf = 2 * t + (int) (mine & 1u);
-                        const cudaEvent_t ev = (cudaEvent_t) gqa_copy_ev_[buf];
-                        if (mine >= 2 && (err = cudaEventSynchronize(ev)) != cudaSuccess) break;
-                        uint8_t* const b = (uint8_t*) gqa_copy_bounce_ + (size_t) buf * gqa_slot_stride_;
-                        std::memcpy(b, L.exp_gate + e * L.gu_stride, L.gu_bytes);
-                        std::memcpy(b + L.gu2(), L.exp_down + e * L.d_bytes, L.d_bytes);
-                        err = cudaMemcpyAsync(to, b, L.gu2() + L.d_bytes, cudaMemcpyHostToDevice, cst);
-                        if (err == cudaSuccess) err = cudaEventRecord(ev, cst);
-                    }
-                    if (err != cudaSuccess) failed.store((int) err);
-                };
-                std::vector<std::jthread> more;
-                for (int t = 1; t < kCopyThreads && (size_t) t < copy_list.size(); ++t) more.emplace_back(run, t);
-                run(0);
-                more.clear();
-                copy_err = (cudaError_t) failed.load();
-                const cudaError_t done = cudaStreamSynchronize(cst);
-                if (copy_err == cudaSuccess) copy_err = done;
-                if (route_stats) copy_elapsed.store(nemo_now_ms() - copy_t0, std::memory_order_relaxed);
-            });
         }
         const bool cpu_any = !prompt_ce_.empty();
         if (route_stats) {
