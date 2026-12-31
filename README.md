@@ -34,6 +34,10 @@ As the graph shows, with larger quants or less available RAM the speeds hold up 
 
 <img width="2800" alt="Speed of PhorelStrata, PolyStrata poly.18 and llama.cpp with 8 GB VRAM, all tuned" src="docs/images/speed-tuned.png" />
 
+A larger context hardly changes PhorelStrata's writing speed. With 128K instead of 96K, NemoChonk IQ2_S goes from 55 to 54 t/s and Qwen4 from 95 to 92 t/s. The context is reserved in these tests, but not filled:
+
+<img width="2800" alt="Speed of PhorelStrata and PolyStrata poly.18 at 96K and 128K context, on NemoChonk IQ2_S and Qwen4 IQ4_XS" src="docs/images/speed-contexts.png" />
+
 Slow runs are included in the averages, and each dot is one run. All of this was measured on one PC: RTX 2060 SUPER 8 GB, Ryzen 5 3600, 32 GB of RAM, Linux. Newer cards will probably gain less on prompts, because part of that speedup is specific to RTX 20 cards. Results from other PCs are very welcome.
 
 ## Built on PolyStrata
