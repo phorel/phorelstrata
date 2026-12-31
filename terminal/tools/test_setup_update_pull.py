@@ -73,14 +73,14 @@ class UpdatePull(unittest.TestCase):
         rc, call, out = self.update(self.clone, self.clone / "setup.py")
         self.assertEqual(rc, 0)
         self.assertEqual(out.count("\n"), 2, out)                               # "Getting the newest ..." + one summary line
-        self.assertIn("Got the newest PolyStrata (60 files changed).", out)
+        self.assertIn("Got the newest PhorelStrata (60 files changed).", out)
         for noise in ("rename ", "create mode", "Fast-forward", "Updating ", "|"):
             self.assertNotIn(noise, out)
         self.assertTrue((self.clone / "lib" / "f59.txt").is_file())
 
     def test_u1_up_to_date_says_so_in_one_line(self):
         rc, call, out = self.update(self.clone, self.clone / "setup.py")
-        self.assertIn("PolyStrata is up to date.", out)
+        self.assertIn("PhorelStrata is up to date.", out)
         self.assertNotIn("Already up to date", out)
 
     def test_u1_a_failing_pull_still_shows_gits_own_words(self):
@@ -243,7 +243,7 @@ class UpdatePull(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual((self.clone / "setup.py").read_text(encoding="utf-8"), "# poly.15\n")
         self.assertEqual(setup.current_poly_release_tag(GIT, self.clone), "v0.2.20-poly.15")
-        self.assertIn("Got PolyStrata release v0.2.20-poly.15", out)
+        self.assertIn("Got PhorelStrata release v0.2.20-poly.15", out)
         call.assert_called_once()
         self.assertEqual(call.call_args[1]["env"][setup.PULLED_ENV], "1")
 

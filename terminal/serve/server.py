@@ -9586,7 +9586,7 @@ class StrataEngine:
             try:
                 self.proc.wait(timeout=ENGINE_KILL_WAIT_S)
             except subprocess.TimeoutExpired:
-                raise EngineStuck("PolyStrata is still releasing GPU/RAM; retry unloading after it exits") from None
+                raise EngineStuck("PhorelStrata is still releasing GPU/RAM; retry unloading after it exits") from None
         except OSError:
             pass
         finally:
@@ -16829,7 +16829,7 @@ class Service:
                     self.forget_prompt(encoded_ids)
                     raise ContextOverflow("request exceeds the context window: "
                                           f"the prompt ({len(ids)} tokens) leaves {room} of the {ctx}-token "
-                                          f"context, fewer than the {min_answer} an answer needs; PolyStrata never truncates "
+                                          f"context, fewer than the {min_answer} an answer needs; PhorelStrata never truncates "
                                           f"requests. Shorten the conversation, or send max_tokens {room} or less",
                                           prompt=len(ids), context=ctx, min_room=min_answer)
                 max_new = room
@@ -16842,7 +16842,7 @@ class Service:
                     self.forget_prompt(encoded_ids)
                     raise ContextOverflow("request exceeds the context window: "
                                           f"the prompt ({len(ids)} tokens) leaves {max(0, room)} of the {ctx}-token "
-                                          f"context, fewer than the {floor} an answer needs; PolyStrata never truncates "
+                                          f"context, fewer than the {floor} an answer needs; PhorelStrata never truncates "
                                           f"requests. Shorten the conversation, or send max_tokens {max(0, room)} or less",
                                           prompt=len(ids), context=ctx, max_new=max_new, min_room=floor)
                 if not fit:
@@ -20200,7 +20200,7 @@ def make_handler(svc: Service):
                   f"answers to (add it to \"allowed_hosts\" in the config or STRATA_ALLOWED_HOSTS, or set an API key)",
                   flush=True)
             self._json(403, {"error": {"type": "forbidden", "message":
-                             f"Host {host!r} is not allowed (DNS rebinding protection). Reaching PolyStrata under this "
+                             f"Host {host!r} is not allowed (DNS rebinding protection). Reaching PhorelStrata under this "
                              f"name on purpose? Add it to \"allowed_hosts\" in the config (strata-<model>.json) or to "
                              f"the STRATA_ALLOWED_HOSTS environment variable, or set an API key (\"api_key\"), which "
                              f"turns this check off"}})
@@ -21269,7 +21269,7 @@ def make_handler(svc: Service):
                 self._json(415, {"error": {"message": "send application/json"}})
                 return False
             if self._foreign_origin():
-                self._json(403, {"error": {"message": f"{what} only from PolyStrata's own page (or an origin in the "
+                self._json(403, {"error": {"message": f"{what} only from PhorelStrata's own page (or an origin in the "
                                                       f"config's trusted_origins)"}})
                 return False
             return True

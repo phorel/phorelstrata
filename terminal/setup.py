@@ -2636,7 +2636,7 @@ def pool_workers_note(args, layout=None) -> list[str]:
            "more than its physical cores" if cores and asked + 1 > sum(cores) else
            "more than the cores of one CPU socket" if len(cores) > 1 and asked + 1 > cores[0] else
            "more than the memory bandwidth can feed")
-    return [f"the config asks for {asked} CPU expert workers, {why}: extra workers can make PolyStrata slower. Recommended: "
+    return [f"the config asks for {asked} CPU expert workers, {why}: extra workers can make PhorelStrata slower. Recommended: "
             f"--pool-workers {rec} (or remove the setting: the engine picks that by itself). It stays as you set it."]
 
 
@@ -2926,7 +2926,7 @@ def maxwell_note(found) -> str:
     if not cards:
         return ""
     names = ", ".join(f"GPU {g['index']} ({g['name']})" for g in cards)
-    return (f"{names}: Maxwell (compute capability {cc(cards[0])}). No ready-made PolyStrata engine holds code for it, so "
+    return (f"{names}: Maxwell (compute capability {cc(cards[0])}). No ready-made PhorelStrata engine holds code for it, so "
             "setup cannot install one. One reporter built the engine from source for two Quadro M6000 with a CUDA 12.x "
             "toolkit (cmake -B build -G Ninja -DSTRATA_EXPERIMENTAL_SM60=ON -DCMAKE_CUDA_ARCHITECTURES=52) and saw about "
             "22 tokens a second with a 1-bit Qwen3.8-Flash-Next; nobody has checked the answer text yet. Steps and "
@@ -3039,7 +3039,7 @@ def config_toolkit(cfg: dict) -> int:
 def gpu_problem(g, together=False):
     """Why PolyStrata cannot use this card, in plain words (None: it can)."""
     if int(g["arch"]) < 75 and not (sm60_card(g["arch"]) and experimental_sm60()):
-        return (f"not supported - older than the RTX 20 series (compute capability {cc(g)}; PolyStrata needs 7.5 or "
+        return (f"not supported - older than the RTX 20 series (compute capability {cc(g)}; PhorelStrata needs 7.5 or "
                 "newer" + ("; experimental: choose it with --gpu " + str(g["index"]) + " (the CUDA 12 engine, "
                           "docs/OLDER_GPUS.md)" if sm60_card(g["arch"]) else
                           "; Maxwell only runs from a source build, docs/OLDER_GPUS.md" if maxwell_card(g["arch"]) else "") + ")")
@@ -3092,7 +3092,7 @@ def parse_gpus(text, found) -> list:
         sel = [g["index"] for g in together_ok(found)]
         if not sel:
             gpu_table(found)
-            fail("--gpus all: this PC does not have two GPUs PolyStrata can use together")
+            fail("--gpus all: this PC does not have two GPUs PhorelStrata can use together")
         return sel
     try:
         sel = [int(x) for x in str(text).split(",") if x.strip()]
@@ -3128,7 +3128,7 @@ def check_gpus(sel, found, what="", yes=False, named=False) -> None:
         ones = " or ".join(f"--gpu {x['index']}" for x in single)
         both = "--gpus " + ",".join(str(x["index"]) for x in can) if can else ""
         hint = ((f"use these together: {both}" + (f" (or one card: {ones})" if not together else "")) if can else
-                f"use one card: {ones}" if single else "PolyStrata needs an NVIDIA RTX 20 series or newer card")
+                f"use one card: {ones}" if single else "PhorelStrata needs an NVIDIA RTX 20 series or newer card")
         fail(f"GPU {i}{'' if g is None else ' (' + g['name'] + ')'} {what}cannot be used: {p}", hint)
 
 
@@ -3213,7 +3213,7 @@ def choose_gpus(a, found) -> list:
     single = sorted([g for g in found if gpu_problem(g) is None], key=lambda x: (-round(x["vram_gb"]), x["index"]))
     if not single:
         gpu_table(found)
-        fail("none of your GPUs can run PolyStrata", "it needs an NVIDIA RTX 20 series or newer (compute capability 7.5+)")
+        fail("none of your GPUs can run PhorelStrata", "it needs an NVIDIA RTX 20 series or newer (compute capability 7.5+)")
     can = together_ok(found)
     if not can:
         for g in found:                                # said, not asked: a card that works alone but cannot share a model beside a bigger one
@@ -3252,7 +3252,7 @@ def choose_roles(a, found) -> list:
     cards = roles_cards(found)
     roles = dict(gpu_roles.recommend(cards)["roles"])
     say()
-    say("  PolyStrata recommends a role for each graphics card. Main does the last steps of every answer; a Helper holds part of the model;")
+    say("  PhorelStrata recommends a role for each graphics card. Main does the last steps of every answer; a Helper holds part of the model;")
     say("  Off leaves the card alone (a card with 8 GB or less starts Off beside a bigger card). Details: docs/MULTI_GPU.md.")
     by = {c["index"]: c for c in cards}
     for i in sorted(roles):
@@ -3475,7 +3475,7 @@ def offer_together(cfg_path: Path, cfg: dict, yes: bool) -> dict:
     # #642: the engines from RESIDENT_SPLIT_ENGINE keep it on both cards, so they are offered as for any config
     resident = "--resident-experts" in cfg.get("args", []) and not resident_split()
     say()
-    say("  This PC has " + " and ".join(gpu_name(g) for g in pair) + ": PolyStrata can share the model across both.")
+    say("  This PC has " + " and ".join(gpu_name(g) for g in pair) + ": PhorelStrata can share the model across both.")
     say("  Together they hold about twice the model's experts and read prompts about 20% faster (docs/MULTI_GPU.md).")
     if resident:
         say("  This model runs in the low-RAM mode with its experts kept in RAM, on one GPU (recommended: steady RAM")
@@ -3762,7 +3762,7 @@ def disk_room_problem(models_dir, pack_dir, other_gb, copy_gb, other_note="", fr
     if free_packs < needs:
         return (f"not enough free disk space for the low-RAM copy of the experts in {pack_dir}: it needs about {needs:.0f} GB "
                 f"and {free_packs:.0f} GB are free there.",
-                "Free some space, move PolyStrata's data folder to a bigger drive (strata launch --data-dir), or set Low-RAM mode to Automatic to run without the copy.")
+                "Free some space, move PhorelStrata's data folder to a bigger drive (strata launch --data-dir), or set Low-RAM mode to Automatic to run without the copy.")
     return None
 
 
@@ -4560,7 +4560,7 @@ def download(url, dst: Path, what=None):
             if e.code == 404 and hf_unpinned(url) != url:  # the pinned revision is gone from the repository
                 if not allow_unpinned():
                     fail(f"the pinned version of {what or dst.name} is no longer on Hugging Face",
-                         "update PolyStrata: a newer version pins the files that are there now")
+                         "update PhorelStrata: a newer version pins the files that are there now")
                 warn(f"{what or dst.name}: not at the pinned revision any more; downloading the repository's "
                      "current file (not checked against a SHA-256)")
                 url = hf_unpinned(url)
@@ -4582,13 +4582,13 @@ def download(url, dst: Path, what=None):
         total = pin[0] if pin else (meta[0] if meta else 0)
     if ms is not None and pin and meta and meta[1] and meta[1].lower() != pin[1].lower():
         fail(f"{what or dst.name} on ModelScope master does not match the pinned SHA-256 "
-             f"(ModelScope publishes {meta[1].lower()}, PolyStrata expects {pin[1].lower()})",
-             "ModelScope serves the repository's current master revision rather than PolyStrata's pinned commit; "
-             "update PolyStrata (UPDATE.bat / git pull), or run setup with --source huggingface "
+             f"(ModelScope publishes {meta[1].lower()}, PhorelStrata expects {pin[1].lower()})",
+             "ModelScope serves the repository's current master revision rather than PhorelStrata's pinned commit; "
+             "update PhorelStrata (UPDATE.bat / git pull), or run setup with --source huggingface "
              "(which resolves the pinned commit) or --gguf-dir")
     if pin and total and total != pin[0]:              # not the pinned file: stop before the download, not after
         fail(f"{what or dst.name} is {total:,} bytes on {url.split('/')[2]}, not the pinned {pin[0]:,}",
-             "update PolyStrata (the file there has changed since this version pinned it)")
+             "update PhorelStrata (the file there has changed since this version pinned it)")
     label = what or dst.name
     if bad.is_file() and not dst.exists() and total:
         try:
@@ -4717,12 +4717,12 @@ def gguf_dir_shards(folder: Path, fam: dict, model: str) -> list[Path]:
 # #444: the quantization in a GGUF's name (Unsloth's UD-IQ3_XXS, a K-quant's Q2_K_XL, a GSQ-RCO IQ3_S, ...)
 GGUF_QUANT = re.compile(r"(?<![A-Za-z0-9])((?:UD-)?(?:I?Q\d+(?:_[A-Za-z0-9]+)*|BF16|F16|F32))"
                         r"(?=-\d{5}-of-\d{5}\.gguf$|\.gguf$)", re.I)
-SUPPORTED_GGUFS = ("PolyStrata runs ISTA-DASLab's GSQ-RCO files (Qwen3.8-Flash-Next Q2_0, IQ2_XS, IQ3_XXS, IQ3_S; Swift "
+SUPPORTED_GGUFS = ("PhorelStrata runs ISTA-DASLab's GSQ-RCO files (Qwen3.8-Flash-Next Q2_0, IQ2_XS, IQ3_XXS, IQ3_S; Swift "
                    "1.5's; the Coder's IQ1_M) and Unsloth's UD-IQ1_M, UD-Q2_0, UD-IQ2_XS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL, "
                    "UD-IQ4_XS, UD-Q4_K_XL, UD-Q5_K_XL, UD-Q6_K_XL and Q8_0 only: other GGUFs (Unsloth's UD-IQ1_S, other "
                    "K-quant files) cannot be used")
 # why a GGUF of a name PolyStrata knows is still refused (said beside SUPPORTED_GGUFS)
-UNSUPPORTED_WHY = {"UD-IQ1_S": "UD-IQ1_S mixes two expert formats in one layer, which PolyStrata cannot load; UD-IQ1_M is the 1-bit choice"}
+UNSUPPORTED_WHY = {"UD-IQ1_S": "UD-IQ1_S mixes two expert formats in one layer, which PhorelStrata cannot load; UD-IQ1_M is the 1-bit choice"}
 
 
 def gguf_unsupported(name: str) -> str | None:
@@ -4764,7 +4764,7 @@ def gguf_dir_problem(folder: Path, first: Path, fam: dict, model: str) -> tuple 
     bad = gguf_unsupported(first.name) if first.exists() else None
     if bad:
         why = UNSUPPORTED_WHY.get(bad.upper())
-        return f"{first.name} is {bad}, a GGUF PolyStrata cannot run", SUPPORTED_GGUFS + (".\n       " + why if why else "")
+        return f"{first.name} is {bad}, a GGUF PhorelStrata cannot run", SUPPORTED_GGUFS + (".\n       " + why if why else "")
     if first.exists():
         return None
     firsts = sorted(p.name for p in folder.glob("*.gguf")
@@ -4849,7 +4849,7 @@ def verify_sha256(s: Path, size: int, sha: str, own: bool = False, repair=None, 
     have = s.stat().st_size if s.exists() else -1
     if own and have > 0 and have != size and own_gguf_is_whole(s):
         # a fine-tune or another build with the layout of the published file (#3777: 96 bytes apart): recommend, never refuse
-        warn(f"{s.name} is {have:,} bytes; the published file is {size:,}. It is a complete GGUF file, so PolyStrata uses it as it is; "
+        warn(f"{s.name} is {have:,} bytes; the published file is {size:,}. It is a complete GGUF file, so PhorelStrata uses it as it is; "
              "it may be another version or a fine-tune, so check a few answers before you rely on it")
         return
     if have != size:
@@ -4876,7 +4876,7 @@ def verify_sha256(s: Path, size: int, sha: str, own: bool = False, repair=None, 
     if digest != sha:
         if own and own_gguf_is_whole(s):
             warn(f"{s.name} is not the published file (SHA-256 {digest[:12]}..., expected {sha[:12]}...) but it is a complete GGUF file, so "
-                 "PolyStrata uses it as it is; it may be another version or a fine-tune, so check a few answers before you rely on it")
+                 "PhorelStrata uses it as it is; it may be another version or a fine-tune, so check a few answers before you rely on it")
             return
         if own:
             fail(f"{s.name} does not match the published file (SHA-256 {digest}, expected {sha})",
@@ -4884,11 +4884,11 @@ def verify_sha256(s: Path, size: int, sha: str, own: bool = False, repair=None, 
         keep_bad(s)                                    # kept as <name>.bad, not thrown away (see keep_bad)
         m.unlink(missing_ok=True)
         if server_same:
-            hint = ("the server sends exactly the bytes you have (every block was compared), so the file there is not the version this PolyStrata pins: "
-                    "update PolyStrata. Run setup again to check the kept file once more")
+            hint = ("the server sends exactly the bytes you have (every block was compared), so the file there is not the version this PhorelStrata pins: "
+                    "update PhorelStrata. Run setup again to check the kept file once more")
         else:
             hint = "run setup again: the kept file is checked once more, and if it still differs it is downloaded again and the kept one is removed"
-        fail(f"{s.name} does not match the pinned SHA-256 (it is {digest}, PolyStrata expects {sha}); the file was kept as {s.name}.bad", hint)
+        fail(f"{s.name} does not match the pinned SHA-256 (it is {digest}, PhorelStrata expects {sha}); the file was kept as {s.name}.bad", hint)
     mark(s, f"sha256 {sha}")
 
 
@@ -5509,7 +5509,7 @@ def ensure_nvfp4_local_packages() -> None:
              "install this model from the source download (START-HERE.bat --setup on Windows, ./setup.sh --setup on Linux), or pick another version in the app")
     pkgs = nvfp4_local_packages()
     if not pkgs:
-        fail("requirements-nvfp4-local.txt is missing", "update PolyStrata, or run: python -m pip install torch transformers safetensors")
+        fail("requirements-nvfp4-local.txt is missing", "update PhorelStrata, or run: python -m pip install torch transformers safetensors")
     say("  Converting NVIDIA's checkpoint needs PyTorch, transformers and safetensors (a few hundred MB, installed once).")
     pip_install(pkgs, "PyTorch, transformers and safetensors (for the FP4-Local conversion)",
                 extra=[] if WIN else ["--extra-index-url", "https://download.pytorch.org/whl/cpu"])   # Linux: the CPU build, not 3 GB of CUDA libraries
@@ -7443,7 +7443,7 @@ def engine_refused(asset: str, e: Exception, updating: bool) -> None:
     catches what the download can throw.
     """
     if not updating:
-        fail(f"the downloaded PolyStrata engine does not match GitHub's checksum: {e}",
+        fail(f"the downloaded PhorelStrata engine does not match GitHub's checksum: {e}",
              "the bad download has been deleted (corrupt or tampered), so the next run fetches the "
              "published file again. Set STRATA_SKIP_SHA256=1 only if you insist on installing it anyway")
         return
@@ -7926,8 +7926,8 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
                 return got
             warn(f"no ready-made engine at {base} ({e})" + ("" if updating else ": compiling instead"))
             return None
-    say("  Downloading the ready-made PolyStrata engine" + (" (CUDA 12, experimental)" if int(toolkit) == 12 else "") + " ...")
-    download(base + asset, z, "PolyStrata engine")
+    say("  Downloading the ready-made PhorelStrata engine" + (" (CUDA 12, experimental)" if int(toolkit) == 12 else "") + " ...")
+    download(base + asset, z, "PhorelStrata engine")
     try:
         verify_engine_archive(z, asset, base)
     except UnverifiedEngine as e:
@@ -8022,7 +8022,7 @@ def engine_update_note() -> None:
         else:
             old = ver < need
         if old:
-            warn(f"the installed engine ({meta.get('version') or 'unknown version'}) is older than this PolyStrata expects: "
+            warn(f"the installed engine ({meta.get('version') or 'unknown version'}) is older than this PhorelStrata expects: "
                  "starting it as it is. Starting never updates anything; run "
                  + ("START-HERE.bat --update" if WIN else "./setup.sh --update") + " (or `strata install --update`) to update it")
 
@@ -8642,7 +8642,7 @@ def build_engine(gpu, vision, yes, llama, toolkit=None, portable=False) -> Path:
         say("  Compiling the engine for " + ", ".join(f"sm_{x}" for x in archs) + " (a card it had no code for; "
             "10-20 minutes, once) ..." if new_arch else
             "  The engine's source changed: compiling it again (only what changed, a few minutes) ..."
-            if local and (eng / EXE).exists() else "  Compiling the PolyStrata engine for your GPU (10-20 minutes, once) ...")
+            if local and (eng / EXE).exists() else "  Compiling the PhorelStrata engine for your GPU (10-20 minutes, once) ...")
         cmake_build(engine_src(), bdir, "strata",
                     ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_BUILD_TESTS=OFF", "-DSTRATA_Q6K_EXPERTS=ON",
                      f"-DCMAKE_CUDA_ARCHITECTURES={cuda_archs}",
@@ -9207,7 +9207,7 @@ def data_folder(requested: str | None, move: bool = False, yes: bool = True, set
             elsewhere.append(folder)                    # in use, or a copy the data folder already has
             warn(f"some model files are still in {folder} (in use, or already in {dest})")
         else:
-            ok(f"model files from {folder} moved to {dest} (a new copy of PolyStrata finds them there)")
+            ok(f"model files from {folder} moved to {dest} (a new copy of PhorelStrata finds them there)")
     installs = [str(home())] + [p for p in settings.get("installs", [])
                                 if p != str(home()) and Path(p).is_dir() and not in_trash(p)]
     save_settings({**settings, "data_dir": str(dest), "installs": installs[:20]})
@@ -9801,7 +9801,7 @@ def model_config(path: Path) -> bool:
         why = e.strerror or str(e)
     except ValueError:
         why = "not valid JSON"
-    warn(f"skipped {path.name} ({why}): it is not a PolyStrata model config")
+    warn(f"skipped {path.name} ({why}): it is not a PhorelStrata model config")
     return False
 
 
@@ -9967,7 +9967,7 @@ def hardware_key(cfg: dict) -> str:
 #: The tuning question at the end of a setup (P12). Its default is "n", like the Terminal's Tuning step on a first launch (FIX-TUI T5).
 #: F3 (0.2.16 retest): the old one ended "... with: START-HERE.bat --calibrate [n]: ", so the default marker read like part of the command.
 #: The command now stands alone on its line and the prompt names the default in words.
-TUNE_QUESTION = ("Tune PolyStrata for this PC now? It measures a few engine settings (about 15-30 minutes, longer on a slow card; the PC is busy "
+TUNE_QUESTION = ("Tune PhorelStrata for this PC now? It measures a few engine settings (about 15-30 minutes, longer on a slow card; the PC is busy "
                  "meanwhile).\nIf you say no, you can start sooner and tune at any time later by running:  {again} --calibrate\n"
                  "Tune now? (y = yes, n = no)")
 TUNE_DEFAULT_SHOWN = "Enter = no"
@@ -9984,7 +9984,7 @@ def calibrate_config(cfg_path: Path) -> bool:
     import calibrate as CAL
     cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
     say()
-    say("  Tuning PolyStrata for this PC: the output speed is measured with a few engine settings (the PCIe share, the")
+    say("  Tuning PhorelStrata for this PC: the output speed is measured with a few engine settings (the PCIe share, the")
     say("  draft depth, the CPU threads, the expert cache; on two or more cards also the prompt chunks). It takes")
     say("  roughly 15-30 minutes (3 rounds of each value); the PC is busy meanwhile.")
     try:
@@ -10130,7 +10130,7 @@ def update_pull_release_tag(git: str, repo: Path, tag: str, argv: list) -> int |
     """#797: when a clone is checked out on a PolyStrata release tag (as setup advises when `main` is ahead of the
     latest release), `--update` fetches tags, advances to any newer stable release tag, and lets update_install()
     proceed instead of bouncing the user back to `main` in a loop."""
-    say(f"  Checking for newer PolyStrata releases (currently on {tag}) ...")
+    say(f"  Checking for newer PhorelStrata releases (currently on {tag}) ...")
     r = subprocess.run([git, "-C", str(repo), "fetch", "-q", "--tags", "origin"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -10159,11 +10159,11 @@ def update_pull_release_tag(git: str, repo: Path, tag: str, argv: list) -> int |
                     say("  " + line.rstrip())
             say(f"  Could not switch to release {latest}: nothing was updated.")
             return 1
-        say(f"  Got PolyStrata release {latest}" + pull_summary(git, repo, before) + ".")
+        say(f"  Got PhorelStrata release {latest}" + pull_summary(git, repo, before) + ".")
         here = Path(__file__).resolve()
         new = here if here.is_file() else repo / "terminal" / "setup.py"
         return subprocess.call([sys.executable, str(new), *argv], cwd=str(new.parent), env={**os.environ, PULLED_ENV: "1"})
-    say(f"  PolyStrata is up to date on release {tag}.")
+    say(f"  PhorelStrata is up to date on release {tag}.")
     return None
 
 
@@ -10233,7 +10233,7 @@ def update_pull(argv: list) -> int | None:
     repo = source_checkout()
     if repo is None:
         if source_download():
-            say("  This copy of PolyStrata was not made with git, so it cannot fetch new files itself. Download the newest one:")
+            say("  This copy of PhorelStrata was not made with git, so it cannot fetch new files itself. Download the newest one:")
             say("    https://github.com/phorel/phorelstrata/archive/refs/heads/phorelstrata.zip")
             say(f"  unzip it anywhere and run {'START-HERE.bat' if WIN else './setup.sh'} in it: it finds the model files in PolyStrata-data")
             say("  and sets itself up the same way - nothing big is downloaded again.")
@@ -10254,13 +10254,13 @@ def update_pull(argv: list) -> int | None:
         say(f"  ({'START-HERE.bat --update' if WIN else './setup.sh --update'}). Nothing was updated.")
         return 1
     before = git_out(git, repo, "rev-parse", "HEAD")
-    say("  Getting the newest PolyStrata (git pull) ...")
+    say("  Getting the newest PhorelStrata (git pull) ...")
     if quiet_pull(git, repo) != 0 and pull_onto_new_history(git, repo):
         return 1
     if git_out(git, repo, "rev-parse", "HEAD") == before:
-        say("  PolyStrata is up to date.")
+        say("  PhorelStrata is up to date.")
         return None
-    say("  Got the newest PolyStrata" + pull_summary(git, repo, before) + ".")
+    say("  Got the newest PhorelStrata" + pull_summary(git, repo, before) + ".")
     here = Path(__file__).resolve()
     new = here if here.is_file() else repo / "terminal" / "setup.py"
     return subprocess.call([sys.executable, str(new), *argv], cwd=str(new.parent), env={**os.environ, PULLED_ENV: "1"})
@@ -10335,7 +10335,7 @@ def move_over_old_layout() -> list:
                 dst.write_bytes(rebase(dst.read_bytes().decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape"))
             except OSError as e:
                 warn(f"{dst}: the paths in it could not be updated: {e}")
-    say(f"  PolyStrata's folders were rearranged in this version: your settings and engine moved from {old} into {ROOT}.")
+    say(f"  PhorelStrata's folders were rearranged in this version: your settings and engine moved from {old} into {ROOT}.")
     return moved
 
 
@@ -10348,7 +10348,7 @@ def update_install(have: list, a) -> int:
     keeps its engine (update_installed_engine says to close it and run this again)."""
     have = [p for p in have if model_config(p)]        # #549: a strata-*.json that is no model config is skipped
     if not have:
-        say("  No model is installed in this PolyStrata folder yet: run START-HERE.bat (Linux: ./setup.sh) to set it up -")
+        say("  No model is installed in this PhorelStrata folder yet: run START-HERE.bat (Linux: ./setup.sh) to set it up -")
         say("  it finds an earlier install's model files next to it and reuses them.")
         return 0
     try:
@@ -10376,16 +10376,16 @@ def update_install(have: list, a) -> int:
     say()
     start = "START-HERE.bat" if WIN else "./setup.sh"
     if any(ver) and tuple(ver) < MIN_ENGINE:             # #3653: the engine step failed above; "updated" would be untrue
-        warn(f"PolyStrata's files are updated, but the engine was NOT: it is still {'.'.join(map(str, ver))} and this PolyStrata wants "
+        warn(f"PhorelStrata's files are updated, but the engine was NOT: it is still {'.'.join(map(str, ver))} and this PhorelStrata wants "
              f"{'.'.join(map(str, MIN_ENGINE))} or newer. The model still starts with the old engine.")
         say(f"  Next step: check the internet connection (and that the model window is closed), then run {'START-HERE.bat --update' if WIN else './setup.sh --update'} again; "
             "the line above this one says why the engine was not fetched.")
         return 0
     if poly_missed:                                      # #516: do not say "updated" when strata-poly stayed on an older release
-        warn("PolyStrata's files are updated, but strata-poly was NOT updated (no ready-made build for this "
+        warn("PhorelStrata's files are updated, but strata-poly was NOT updated (no ready-made build for this "
              "checkout's source yet); the previously installed engine still starts.")
         return 0
-    ok("PolyStrata is updated" + (f" (engine {'.'.join(map(str, ver))})" if any(ver) else "") +
+    ok("PhorelStrata is updated" + (f" (engine {'.'.join(map(str, ver))})" if any(ver) else "") +
        f". Start the model with {start} when you want it.")
     return 0
 
@@ -10974,7 +10974,7 @@ def provide_dflash2_vocab(data: Path, choice: str = "cjk") -> None:
     in setup (--draft-vocab, saved in the model's config; the default file when none)."""
     from strata_control import drafting
     if drafting.provide_vocab(data, choice or "cjk") is None:
-        warn("the draft vocabulary file (data/draft_vocab.bin) is missing from this PolyStrata folder, so DFlash2 cannot start; update PolyStrata")
+        warn("the draft vocabulary file (data/draft_vocab.bin) is missing from this PhorelStrata folder, so DFlash2 cannot start; update PhorelStrata")
 
 
 def refresh_dflash2_vocab(data: Path | None, choice: str = "cjk") -> None:
@@ -12711,7 +12711,7 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
         ok(f"vision encoder: {mmproj}")
     ok("model file present")
 
-    step(6, "preparing the model for PolyStrata")
+    step(6, "preparing the model for PhorelStrata")
     pack_tag = fam.get("pack_tag", fam["tag"]) + custom_gguf_tag(_sg, model)
     pack = find_in([data, *elsewhere], f"packs/{pack_tag.lower()}") or data / "packs" / pack_tag.lower()
     if not (pack / "tokenizer" / "vocab.json").exists():
@@ -13578,7 +13578,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     pip_install(runtime_packages(),
                 "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
 
-    step(4, "the PolyStrata engine")
+    step(4, "the PhorelStrata engine")
     llama, eng, meta, lib_dirs, gpu, vision = engine_step(a, gpu, hip, amd, cuda_tk, vision)
     reader = None
     if hip and vision != "none":
@@ -13594,7 +13594,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             warn(f"{fam['title']} is {FEED_UNAVAILABLE[family]['reason']}")
         else:
             fail(f"this engine ({meta.get('version')}) does not run {fam['title']} yet",
-                 "update PolyStrata, or compile the engine with --build, and run setup again")
+                 "update PhorelStrata, or compile the engine with --build, and run setup again")
     ok("engine: the engine component (looked up when the model loads)" if CONTROL else f"engine: {eng / EXE}")
 
     step(5, f"downloading {fam['title']} {model}")
@@ -13639,7 +13639,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             verify_sha256(mmproj, *fam["sha256"][mmproj.name], own=bool(a.gguf_dir))
         ok(f"vision encoder: {mmproj}")
 
-    step(6, "preparing the model for PolyStrata")
+    step(6, "preparing the model for PhorelStrata")
     data, _ = data_folder_for(a)
     pack = data / "packs" / tag.lower()            # only the tokenizer: the engine reads the GGUF itself
     if not (pack / "tokenizer" / "vocab.json").exists():
@@ -13800,7 +13800,7 @@ def hy4_verify(dst: Path, name: str, own: bool) -> None:
         return
     got = dst.stat().st_size if dst.exists() else -1
     if got != size:
-        fail(f"{name} is {got:,} bytes, not the {size:,} this PolyStrata expects", "download it again (the file there may have changed)")
+        fail(f"{name} is {got:,} bytes, not the {size:,} this PhorelStrata expects", "download it again (the file there may have changed)")
     if not done(dst):
         mark(dst)
     warn(f"{name}: checked by its size only (its SHA-256 is not published yet)")
@@ -14017,7 +14017,7 @@ def install_hy4_flash(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
     engram = paths[hy4_family.ENGRAM_FILE] if hy4_family.ENGRAM_FILE in paths else folder / hy4_family.ENGRAM_FILE
     ok(f"Engram file: {engram}")
 
-    step(6, "preparing the model for PolyStrata")
+    step(6, "preparing the model for PhorelStrata")
     data, _ = data_folder_for(a)
     tokdir = hy4_tokenizer_dir(paths[files[0]], data / "packs" / tag.lower() / "tokenizer", engine_program, a=a, folder=folder, own=own, data=data)
     if tokdir is None:
@@ -14085,7 +14085,7 @@ def preview_family(a) -> int:
     names = list(fam["models"])
     say()
     say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
-    warn(f"this PolyStrata version does not run {fam['title']} yet (support is in development): setup downloads its "
+    warn(f"this PhorelStrata version does not run {fam['title']} yet (support is in development): setup downloads its "
          "files, and the engine refuses them with a message until a version that runs it")
     if a.model and a.model not in names:
         fail(f"{fam['title']} has no {a.model} model file", "choose one of: " + ", ".join(names))
@@ -14118,7 +14118,7 @@ def preview_family(a) -> int:
         verify_sha256(f, *fam["sha256"][f.name])
     ok(f"{fam['title']} {model}: {folder}")
     say()
-    say(f"{fam['title']} is downloaded, but this PolyStrata version cannot run it yet (its engine path is in "
+    say(f"{fam['title']} is downloaded, but this PhorelStrata version cannot run it yet (its engine path is in "
         "development); nothing was configured. Run setup again without --family qwen36-strata to install a model it runs.")
     return 0
 
@@ -14629,7 +14629,7 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
             verify_sha256(dst, fsize, fsha)
         ok(f"DFlash2 drafter: {dflash2_dir}")
 
-    step(6, "preparing the model for PolyStrata")
+    step(6, "preparing the model for PhorelStrata")
     pack = find_in([data, *elsewhere], f"packs/{tag.lower()}") or data / "packs" / tag.lower()
     if not (pack / "tokenizer" / "vocab.json").exists():
         run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(shards[0]), "--out", str(pack)],
@@ -14820,7 +14820,7 @@ def resolve_custom_gguf(path_str: str, check: bool = False) -> tuple[str, str, l
         else:  # layout
             matches = [k for k, v in known.items() if v["expert_bytes"] == fp["expert_bytes"]]
         if len(matches) > 1:
-            say(f"PolyStrata: {sentence}")
+            say(f"PhorelStrata: {sentence}")
             fail(f"this GGUF's header matches several entries ({', '.join(sorted(matches))})",
                  "use --inspect to read the full explanation, then pick explicitly with --family X --model Y")
         fam_model = matches[0].split("/")
@@ -14841,7 +14841,7 @@ def resolve_custom_gguf(path_str: str, check: bool = False) -> tuple[str, str, l
             if fam:
                 break
         if not fam:
-            say(f"PolyStrata: {sentence}")
+            say(f"PhorelStrata: {sentence}")
             fail("cannot install this GGUF with --custom-gguf",
                  "use --inspect to read the full explanation, or give it to --gguf-dir")
         # derive the size from the filename's quant token (e.g. "Q4_K_M" in "...-Q4_K_M.gguf")
@@ -14870,12 +14870,12 @@ def resolve_custom_gguf(path_str: str, check: bool = False) -> tuple[str, str, l
                  f"size and the RAM estimate are read from its header, the VRAM before any expert is {near}'s")
         if not model:
             model = sorted(models_dict)[0]
-            warn(f"PolyStrata: {sentence}\n  your file's quant '{quant}' is not one setup offers "
+            warn(f"PhorelStrata: {sentence}\n  your file's quant '{quant}' is not one setup offers "
                  f"{', '.join(sorted(models_dict))}: it will run as-is; the RAM and VRAM estimates are for "
                  f"{FAMILIES[fam]['title']}'s --model {model}")
         return fam, model, files
 
-    say(f"PolyStrata: {sentence}")
+    say(f"PhorelStrata: {sentence}")
     fail("cannot install this GGUF with --custom-gguf",
          "use --inspect to read the full explanation, or give it to --gguf-dir")
 
@@ -15387,7 +15387,7 @@ def main() -> int:
                     help="open the Monitor page in the browser when the model is ready (remembered for this model, also "
                          "in run-<model>.bat/.sh)")
     ap.add_argument("--data-dir", help="where the model files go (~70-120 GB): default PolyStrata-data next to this folder, "
-                                       "remembered for every PolyStrata folder on this PC")
+                                       "remembered for every PhorelStrata folder on this PC")
     ap.add_argument("--move-data", action="store_true",
                     help="with --data-dir: move the model files already on this PC into the new folder (without it nothing "
                          "is moved: the old files stay usable and the new folder gets the new downloads)")
@@ -15424,7 +15424,7 @@ def main() -> int:
                     help="only build the pack of the GGUF files in --gguf-dir into PACK_DIR (what `strata launch` runs for an Intel Arc card): "
                          "fetches llama.cpp's gguf-py by itself, runs tools/iq_pack.py, changes nothing else")
     ap.add_argument("--inspect", nargs="+", metavar=("SOURCE", "VARIANT"),
-                    help="what a GGUF is and whether PolyStrata runs it, from its headers only (no download): a file, a "
+                    help="what a GGUF is and whether PhorelStrata runs it, from its headers only (no download): a file, a "
                          "folder, a URL, ms:owner/repo (ModelScope) or hf:owner/repo, and optionally a variant name")
     ap.add_argument("--custom-gguf", metavar="PATH",
                     help="a .gguf file or folder of shards you already have: setup inspects it, matches it to a family "
@@ -15444,7 +15444,7 @@ def main() -> int:
                          "and the Cyrillic script (Russian: 26%% more tokens a second), fr = English, "
                          "code and French (French answers: 18%% more drafts accepted), latin = English, code and "
                          "the Latin-script languages (German, Spanish, French, Polish: 8-12%% more tokens a "
-                         "second). Without this setting PolyStrata picks cyrillic or latin by itself from the "
+                         "second). Without this setting PhorelStrata picks cyrillic or latin by itself from the "
                          "languages of this computer, and keeps the default when one of them is Chinese, "
                          "Japanese or Korean")
     ap.add_argument("--low-ram", choices=["auto", "on", "off", "resident", "mmap"], default="auto",
@@ -15626,7 +15626,7 @@ def main() -> int:
             a.gpus = ",".join(str(i) for i in order)
         else:
             a.gpu = order[0]
-    say("PolyStrata - " + ({**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES}.get(a.family) or {}).get("title",
+    say("PhorelStrata - " + ({**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES}.get(a.family) or {}).get("title",
                                                                                   "Qwen3.8-Flash-Next, GLM 5.3 Flash and smaller MoE models")
         + " on a normal PC (a GPU + system RAM + CPU)")
     have = installed_configs()
@@ -15872,7 +15872,7 @@ def main() -> int:
                 warn(note)
     if gpu["vram_gb"] < 11:
         warn("less than 12 GB of " + ("GPU memory (this APU's carve-out + shared memory)" if gpu.get("uma") else "VRAM")
-             + ": PolyStrata will run, but most experts stay on the CPU and it will be slow")
+             + ": PhorelStrata will run, but most experts stay on the CPU and it will be slow")
     ram = ram_gb()
     cpu, avx2, avx512 = cpu_info()
     need = min(d["ram_gb"] for d in MODELS.values() if not d.get("mem_total"))   # Gyro counts VRAM + RAM: not a RAM floor
@@ -15883,11 +15883,11 @@ def main() -> int:
         # every model keeps ALL its experts in RAM (23+ GB); VRAM only holds a copy of the most-used ones, so a
         # bigger GPU does not lower this.  The owner's rule: a stop by default, a risk the user can take (--model
         # with --yes, or y)
-        confirm_risk(f"RAM: {ram:.0f} GB - the smallest model (the Coder) needs about {need} GB: PolyStrata keeps all of "
+        confirm_risk(f"RAM: {ram:.0f} GB - the smallest model (the Coder) needs about {need} GB: PhorelStrata keeps all of "
                      "the model's experts in RAM (23-50 GB, whatever the GPU), so the OS will page them from disk. "
                      "Expect it to be very slow, and it may not start at all.", bool(a.model), a.yes,
                      f"RAM: {ram:.0f} GB - the smallest model (the Coder) needs about {need} GB",
-                     "PolyStrata keeps all of the model's experts in RAM (23-50 GB, whatever the GPU) and the GPU holds a "
+                     "PhorelStrata keeps all of the model's experts in RAM (23-50 GB, whatever the GPU) and the GPU holds a "
                      "copy of the most-used ones: it needs 32 GB of RAM or more (48 GB for the full model); --model "
                      "NAME --yes installs one anyway. Qwen3.6, Ornith 1.5 and Gemma 4 want less: --family qwen36, "
                      "ornith or gemma4")
@@ -15908,7 +15908,7 @@ def main() -> int:
             warn(problem)
     floor = cpu_floor(avx2)
     if floor == "unsupported":
-        fail("this CPU has neither AVX2 nor SSE4.2; PolyStrata needs at least SSE4.2 (Intel Nehalem, 2008, or newer)")
+        fail("this CPU has neither AVX2 nor SSE4.2; PhorelStrata needs at least SSE4.2 (Intel Nehalem, 2008, or newer)")
     if is_arm64():
         # DGX Spark / GB10 (#3622): the engine is the linux-aarch64 package of the signed feed when the release has one, else compiled here
         # (spark/build_engine.sh). A warning, not a stop.
@@ -15919,7 +15919,7 @@ def main() -> int:
         # #394 #595 #623: the ready-made engine is AVX2; an older CPU gets one compiled here, whose CPU experts run on
         # ggml-cpu's kernels for this CPU.  Experimental: measured only on newer CPUs with the older path forced, and by
         # users on a few Xeons.  A warning, not a stop.
-        warn(f"this CPU has no AVX2: PolyStrata support for it is EXPERIMENTAL and slow. Setup compiles the engine on this "
+        warn(f"this CPU has no AVX2: PhorelStrata support for it is EXPERIMENTAL and slow. Setup compiles the engine on this "
              f"PC for {'AVX' if floor == 'avx' else 'SSE4.2'} (STRATA_ISA_FLOOR={floor}; 10-20 minutes, once), and the "
              "CPU's share of the experts runs on ggml-cpu's kernels, a few times slower than on an AVX2 CPU. "
              "See \"Older CPUs\" in docs/INSTALL.md")
@@ -15954,10 +15954,10 @@ def main() -> int:
         if not any_fits:
             # #977: every size says "does not fit", so the verdict says so too (and the exit code, for scripts). It only
             # reports: --model NAME --yes still installs one anyway.
-            say(f"\nThis PC cannot run PolyStrata yet: no model size fits {ram:.0f} GB of RAM (the smallest needs about "
+            say(f"\nThis PC cannot run PhorelStrata yet: no model size fits {ram:.0f} GB of RAM (the smallest needs about "
                 f"{need} GB). --model NAME --yes installs one anyway, slowly.")
             return 1
-        say("\nThis PC can run PolyStrata. Run it again without --check to install.")
+        say("\nThis PC can run PhorelStrata. Run it again without --check to install.")
         return 0
 
     # ---- 2. the questions
@@ -16346,7 +16346,7 @@ def main() -> int:
                 "numpy, jinja2, regex, pyyaml, tqdm, requests, pillow, psutil, textual (the screens)")
 
     # ---- 4. the engine
-    step(4, "the PolyStrata engine")
+    step(4, "the PhorelStrata engine")
     llama, eng, meta, lib_dirs, gpu, vision = engine_step(a, gpu, hip, amd, cuda_tk, vision)
     reader = None
     if hip and vision != "none":                       # AMD: the engine folder's reader (GPU, else CPU), settled now the engine is known
@@ -16366,7 +16366,7 @@ def main() -> int:
     # checked before the 94-188 GB download
     if (MODELS[model].get("budget") or family == "gyro") and engine_ver < need_engine:
         fail(f"{model} needs engine {'.'.join(map(str, need_engine))} or newer; this one is {meta.get('version')}",
-             "update PolyStrata (or compile the engine with --build) and run setup again")
+             "update PhorelStrata (or compile the engine with --build) and run setup again")
     ok("engine: the engine component (looked up when the model loads)" if CONTROL else f"engine: {eng / EXE}")
 
     # ---- 5. the model files
@@ -16385,7 +16385,7 @@ def main() -> int:
             if model_source() == "modelscope":
                 say(f"  Downloading from ModelScope ({ms_endpoint()}); --source huggingface downloads from Hugging Face")
                 warn("ModelScope serves the repositories' current files, not the pinned revisions: pinned files are "
-                     "checked against PolyStrata's fixed SHA-256 (unpinned files against the SHA-256 ModelScope "
+                     "checked against PhorelStrata's fixed SHA-256 (unpinned files against the SHA-256 ModelScope "
                      "publishes); the MTP tensors against the pinned checkpoint's own hashes")
             elif hf_endpoint() != HF_DEFAULT:
                 say(f"  Downloading from {hf_endpoint()} (HF_ENDPOINT)")
@@ -16428,7 +16428,7 @@ def main() -> int:
                 "cosine 0.999 vs BF16); see 'A Q8_0 encoder' in docs/DETAILS.md")
 
     # ---- 6. the pack and the MTP draft layer
-    step(6, "preparing the model for PolyStrata")
+    step(6, "preparing the model for PhorelStrata")
     pack = find_in(roots, f"packs/{tag.lower()}") or data / "packs" / tag.lower()
     env = dict(os.environ, **gguf_py_env())
     prepared = bool(ready and MODELS[model].get("prepare"))
