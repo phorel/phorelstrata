@@ -52,6 +52,7 @@ import re
 import select
 import signal
 import socket
+import ssl
 import socketserver
 import struct
 import shutil
@@ -68,7 +69,7 @@ from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Iterator, Protocol
-from urllib.parse import parse_qs, urlsplit, unquote
+from urllib.parse import parse_qs, urljoin, urlsplit, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -183,6 +184,27 @@ from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file spli
 )
 from serve.server_parts.end_tokens import (  # noqa: F401  (moved unchanged, file split)
     end_token_ids,
+)
+from serve.server_parts.image_source import (  # noqa: F401  (tests patch these here)
+    IMAGE_URL_CHUNK_BYTES,
+    IMAGE_URL_CONNECT_TIMEOUT,
+    IMAGE_URL_MAX,
+    IMAGE_URL_MAX_REDIRECTS,
+    IMAGE_URL_READ_TIMEOUT,
+    IMAGE_URL_TIMEOUT,
+    _PinnedHTTPConnection,
+    _PinnedHTTPSConnection,
+    _connect_pinned_addrs,
+    _is_data_url,
+    _is_http_url,
+    _is_public_image_ip,
+    _is_tool_media_ref,
+    _is_vision_shm_url,
+    _parse_local_image_path,
+    _read_local_image_file,
+    _resolve_public_image_addrs,
+    _validate_local_image_path,
+    image_dirs_of,
 )
 from serve.server_parts import vision_preencode
 from serve.server_parts.vision_shm import (
@@ -9625,7 +9647,6 @@ class StrataEngine:
                 _release_shared_dir_lock(disk_dir, fd)
 
 
-IMAGE_URL_MAX = 32 << 20        # an image URL is read up to this (the web app attaches pictures of up to 20 MB)
 
 
 def card_free_mib(index: int | None, amd: bool = False) -> int | None:
@@ -10136,43 +10157,115 @@ class Vision:
 
     @staticmethod
     def load(source: str) -> bytes:
-        if source.startswith("data:"):
+        if _is_vision_shm_url(source):
+            raise ValueError("vision_shm requires an authenticated loopback request")
+        if _is_data_url(source):
             try:
                 return base64.b64decode(source.split(",", 1)[1])
             except (IndexError, ValueError) as e:                # no comma, or not base64
                 raise ValueError(f"the image's data: URL could not be read ({e})") from None
-        if source.startswith(("http://", "https://")):
+        if _is_http_url(source):
             return Vision.download(source)
-        path = source[7:] if source.startswith("file://") else source
-        # refused before anything looks at the path: file://host/share/x.png is \\host\share\x.png ("file://C:/x.png",
-        # a drive, is a client's spelling of file:///C:/x.png)
-        host = re.split(r"[/\\]", path, maxsplit=1)[0] if source.startswith("file://") else ""
-        if network_path(path) or host and not re.fullmatch(r"[A-Za-z]:|localhost", host, re.IGNORECASE):
-            raise ValueError("an image file must be on this computer: network paths (\\\\host\\share, //host/share, "
-                             "file://host/...) are not read")
-        if path and os.path.isfile(path):
-            try:
-                return Path(path).read_bytes()
-            except OSError as e:
-                raise ValueError(f"the image could not be read from {path} ({e})") from None
-        raise ValueError("an image must be a data: URL, an http(s) URL or a local file path")
+        path = _parse_local_image_path(source)
+        return _read_local_image_file(path)
 
     @staticmethod
     def download(url: str) -> bytes:
-        """An image URL's bytes, at most IMAGE_URL_MAX of them: the whole response was read, so a huge or endless one
-        filled the memory.  One that cannot be read is a ValueError (a 400 that says so), not a dropped connection."""
-        too_big = f"the image URL's file is over {IMAGE_URL_MAX >> 20} MiB"
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "strata"}), timeout=60) as r:
-                size = r.headers.get("Content-Length") or ""
-                if size.isdigit() and int(size) > IMAGE_URL_MAX:
+        """Download an http(s) image URL safely up to IMAGE_URL_MAX bytes:
+        - only http and https schemes are allowed;
+        - every host (initial and each redirect hop, max IMAGE_URL_MAX_REDIRECTS) is resolved and every returned IP
+          must be globally routable (blocking loopback, RFC1918, link-local/IMDS, CGNAT, multicast, IPv4-mapped v6);
+        - sockets connect directly to the pre-validated IP (pinning IP to prevent DNS rebinding) while preserving
+          Host header and TLS SNI/certificate hostname verification;
+        - responses are streamed in bounded chunks with per-operation and total deadlines."""
+        max_bytes = IMAGE_URL_MAX
+        max_redirects = IMAGE_URL_MAX_REDIRECTS
+        connect_timeout_cap = IMAGE_URL_CONNECT_TIMEOUT
+        read_timeout_cap = IMAGE_URL_READ_TIMEOUT
+        chunk_bytes = IMAGE_URL_CHUNK_BYTES
+        too_big = f"the image URL's file is over {max_bytes >> 20} MiB"
+        current_url = url
+        deadline = time.monotonic() + IMAGE_URL_TIMEOUT
+        for hops in range(max_redirects + 1):
+            if not isinstance(current_url, str) or any(c in current_url for c in ("\r", "\n", "\x00")):
+                raise ValueError("the image URL is invalid")
+            parsed = urlsplit(current_url)
+            scheme = parsed.scheme.lower()
+            if scheme not in ("http", "https"):
+                raise ValueError("only http:// and https:// image URLs are allowed")
+            if parsed.username is not None or parsed.password is not None:
+                raise ValueError("credentials in image URLs are not allowed")
+            hostname = parsed.hostname
+            if not hostname:
+                raise ValueError("the image URL has no host")
+            try:
+                port = parsed.port
+            except ValueError:
+                raise ValueError("the image URL has an invalid port") from None
+            if port is None:
+                port = 443 if scheme == "https" else 80
+            target = parsed.path or "/"
+            if parsed.query:
+                target = f"{target}?{parsed.query}"
+            addrs = _resolve_public_image_addrs(hostname, port)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("the image URL timed out")
+            connect_timeout = min(connect_timeout_cap, remaining)
+            conn = None
+            try:
+                if scheme == "https":
+                    conn = _PinnedHTTPSConnection(hostname, port, addrs, connect_timeout, ssl.create_default_context())
+                else:
+                    conn = _PinnedHTTPConnection(hostname, port, addrs, connect_timeout)
+                conn.request("GET", target, headers={"User-Agent": "strata", "Accept-Encoding": "identity"})
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError("the image URL timed out")
+                if conn.sock is not None:
+                    conn.sock.settimeout(min(read_timeout_cap, remaining))
+                resp = conn.getresponse()
+                if resp.status in (301, 302, 303, 307, 308):
+                    loc = (resp.getheader("Location") or "").strip()
+                    if not loc:
+                        raise ValueError(f"the image URL could not be read: HTTP Error {resp.status}: missing Location")
+                    if hops >= max_redirects:
+                        raise ValueError(f"the image URL redirected more than {max_redirects} times")
+                    current_url = urljoin(current_url, loc)
+                    continue
+                if resp.status != 200:
+                    raise ValueError(f"the image URL could not be read: HTTP Error {resp.status}: {resp.reason}")
+                raw_len = (resp.getheader("Content-Length") or "").strip()
+                if raw_len.isdigit() and int(raw_len) > max_bytes:
                     raise ValueError(too_big)
-                data = r.read(IMAGE_URL_MAX + 1)
-        except (OSError, HTTPException) as e:
-            raise ValueError(f"the image URL could not be read: {e}") from None
-        if len(data) > IMAGE_URL_MAX:
-            raise ValueError(too_big)
-        return data
+                buf = bytearray()
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ValueError("the image URL timed out")
+                    if conn.sock is not None:
+                        conn.sock.settimeout(min(read_timeout_cap, remaining))
+                    need = (max_bytes + 1) - len(buf)
+                    if need <= 0:
+                        raise ValueError(too_big)
+                    chunk = resp.read(min(chunk_bytes, need))
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise ValueError(too_big)
+                return bytes(buf)
+            except ValueError:
+                raise
+            except (OSError, HTTPException) as e:
+                raise ValueError(f"the image URL could not be read: {e}") from None
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+        raise ValueError(f"the image URL redirected more than {max_redirects} times")
 
     @staticmethod
     def _jpeg_exif_rotated(data: bytes) -> bool | None:
@@ -12100,6 +12193,7 @@ class Service:
         self._vision_cond = threading.Condition(self.status_lock)
         self.mcp = None                                  # serve/mcp.py's McpHub when MCP servers are configured
         self.offline = False                             # no image URL fetch or MCP subprocess in strict local mode
+        self.image_dirs: list[Path] = []                 # folders whose image files the HTTP API may read (none: disabled)
         self.telemetry_key = ""                         # optional read-only key, valid only on /v1/telemetry
         # sharing the GPU with other programs (all off by default): unload the engine after this many idle seconds,
         # only start it again when this much VRAM is free, and run this command first (e.g. to unload another
@@ -16239,9 +16333,9 @@ class Service:
                     try:
                         if cancel is not None and cancel.is_set():
                             raise ClientGone()
-                        if self.offline and src.startswith(("http://", "https://")):
+                        if self.offline and _is_http_url(src):
                             raise ValueError("offline mode cannot download an image URL")
-                        if src.startswith(("http://", "https://")):
+                        if _is_http_url(src):
                             src = fetched[item["source"]] = Vision.download(src)   # outside the FIFO, as in prepare()
                         if self.vision is not None:
                             cached_hit = (
@@ -16489,7 +16583,7 @@ class Service:
                     if not isinstance(part, dict) or part.get("type") != "image":
                         continue
                     src = part.get("source")
-                    if isinstance(src, str) and src.startswith(("http://", "https://")):
+                    if _is_http_url(src):
                         has_uncached_non_tool_images = True
                         break
                     try:
@@ -16565,7 +16659,7 @@ class Service:
         if images and self.hy4:                                       # Hy4-Flash: the engine reads the pictures itself (INFO images=1); never the separate picture reader
             if (getattr(self.engine, "info", None) or {}).get("images") != 1:
                 raise ValueError(hy4_kind.NO_IMAGES_REPLY)
-            if self.offline and any(src.startswith(("http://", "https://")) for src in images):
+            if self.offline and any(_is_http_url(src) for src in images):
                 raise ValueError("offline mode cannot download an image URL; send a data: image instead")
             self.embeddings.hy4 = hy4_kind.write_images(
                 images, lambda s: fetched[s] if s in fetched else Vision.load(s), Vision.normalize, cancel)
@@ -16576,7 +16670,7 @@ class Service:
         held_temps: list[Path] = []
         try:
             if images:
-                if self.offline and any(src.startswith(("http://", "https://")) for src in images):
+                if self.offline and any(_is_http_url(src) for src in images):
                     raise ValueError("offline mode cannot download an image URL; send a data: image instead")
                 if self.vision is None:
                     raise ValueError("this server was started without the vision encoder (run setup again and choose "
@@ -16593,7 +16687,7 @@ class Service:
                     if cancel is not None and cancel.is_set():
                         raise ClientGone()
                     return fetched[src] if src in fetched else Vision.download(src) \
-                        if src.startswith(("http://", "https://")) else src
+                        if _is_http_url(src) else src
                 images = [fetch(src) for src in images]
             if images:                                      # (pad and start are the model's own marks, from image_marks above)
                 vision_t0 = time.perf_counter()
@@ -20798,6 +20892,9 @@ def make_handler(svc: Service):
                 return
             if path == "/api/cvec":                          # the Monitor's global cvec toggle; key checked above
                 # API key: same as any POST - Authorization: Bearer <key> or x-api-key: <key> (OpenAI-style header).
+                # JSON from the server's own page only, as /settings: else a plain form POST from any site flips it.
+                if not self._own_page("the control vector can be toggled"):
+                    return
                 if not CVEC_STATE["loaded"]:
                     # No control vector loaded: ignore the toggle, report it as a no-op instead of an error.
                     self._json(200, {"loaded": False, "enabled": False, "ignored": True})
@@ -20806,6 +20903,9 @@ def make_handler(svc: Service):
                     req = json.loads(self._body() or b"{}")
                 except ValueError:
                     self._json(400, {"error": {"type": "invalid_request_error", "message": "bad JSON"}})
+                    return
+                if not isinstance(req, dict):
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "body must be a JSON object"}})
                     return
                 on = req.get("on")
                 if not isinstance(on, bool):
@@ -21321,16 +21421,31 @@ def make_handler(svc: Service):
                 origin not in svc.trusted_origins
 
         def _no_local_images(self, messages):
-            """A web page of another origin must not have a file on this computer read as an image.  Without an
-            api_key, _foreign_page refuses such a page unless cors_origins lets it in - and a page cors_origins lets
-            in (["*"]: every page) could name any file and, CORS allowing, read what the model says about it.  data:
-            and http(s) images are the page's own to send; files come from PolyStrata's own page, a trusted origin or a
-            client that is no browser.  ValueError (a 400)."""
-            if self._foreign_origin() and any(not src.startswith(("data:", "http://", "https://"))
-                                              for src in images_of(messages)):
-                raise ValueError("a web page of another origin cannot have a file on this computer read as an "
-                                 "image: send it as a data: URL (or add the page's origin to the config's "
-                                 "trusted_origins)")
+            """Local filesystem image paths are disabled over the HTTP API by default (even for non-browser clients
+            that omit Origin) so an HTTP caller cannot read or probe arbitrary files on this computer.  Foreign
+            origins are always refused.  When explicitly opted in via svc.image_dirs (--allow-image-dir /
+            allow_image_dirs), same-origin, trusted-origin, and non-browser clients may reference regular files
+            strictly inside those resolved directories.  data:, http(s)://, strata-tool-media:, and vision_shm://
+            references pass here (http(s) URLs are SSRF-checked in Vision.download; strata-tool-media: is confined
+            to mcp.media_dir; vision_shm:// is gated by _prefetch_vision_shm to authenticated loopback requests).
+            Raises ValueError (HTTP 400)."""
+            foreign = self._foreign_origin()
+            allowed_dirs = None
+            for src in images_of(messages):
+                if _is_data_url(src) or _is_http_url(src):
+                    continue
+                if (_is_tool_media_ref(src) or _is_vision_shm_url(src)) and not foreign:
+                    continue
+                if foreign:
+                    raise ValueError("a web page of another origin cannot have a file on this computer read as an "
+                                     "image: send it as a data: URL (or add the page's origin to the config's "
+                                     "trusted_origins)")
+                if not svc.image_dirs:
+                    raise ValueError("local image file paths are disabled over the HTTP API: send a data: or "
+                                     "http(s) URL (or opt in with --allow-image-dir / allow_image_dirs)")
+                if allowed_dirs is None:
+                    allowed_dirs = image_dirs_of(svc.image_dirs)
+                _validate_local_image_path(src, allowed_dirs=allowed_dirs)
 
         def _settings(self):
             # They change what every client gets, so only the app's own page may set them
@@ -23017,6 +23132,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                          "(also \"trace_events\": true in the config or $STRATA_TRACE_EVENTS=1; default off)")
     ap.add_argument("--offline", action="store_true",
                     help="do not fetch remote image URLs or start MCP/tool subprocesses")
+    ap.add_argument("--allow-image-dir", action="append", default=None, metavar="DIR",
+                    help="a folder whose local image files the HTTP API may read (repeatable; also "
+                         "\"allow_image_dirs\" in the config; default: local image paths are refused over HTTP)")
     ap.add_argument("--gpu", help="the GPU to run on, as nvidia-smi numbers them, or several for a layer split "
                                   "(\"0,2\"; also \"gpu\" in the config)")
     ap.add_argument("--tokenizer", default=str(ROOT / "pack/full/tokenizer"),
@@ -23495,6 +23613,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.trusted_origins = origins_of(cfg.get("trusted_origins"), "trusted_origins", wildcard=False)
     try:
         svc.allowed_hosts = allowed_hosts_of(cfg.get("allowed_hosts"), os.environ.get("STRATA_ALLOWED_HOSTS", ""))
+        svc.image_dirs = image_dirs_of(cfg.get("allow_image_dirs"), a.allow_image_dir)
     except ValueError as e:
         raise SystemExit(f"[strata] config {e}")
     if svc.allowed_hosts:
