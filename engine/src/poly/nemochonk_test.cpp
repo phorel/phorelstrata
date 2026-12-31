@@ -1135,6 +1135,7 @@ int main() {
     test_idx_select_smem_and_layer_split(model_path);
     test_ro_verify_and_look32_burst(model_path);
     test_tc_prompt_attention();
+    test_tc_idx_score4();
 
     std::printf("poly_nemochonk_test: %d checks passed\n", g_checks);
     return 0;
