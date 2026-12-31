@@ -37324,6 +37324,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NEMO_IDX_TC",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/nemochonk_kernels.cu",
+     "line": 2881,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:84"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "rollback",
+   "owner": "poly",
+   "note": "0: disable the SM80+ tensor-core prompt lightning indexer kernel and use the scalar one (default on; engine/src/poly/nemochonk_kernels.cu, docs/NEMOCHONK.md)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NEMO_IDX_WMMA",
    "backends": [
     "cuda-hip"

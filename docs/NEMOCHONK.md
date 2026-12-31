@@ -80,6 +80,8 @@ On Linux with an AMD card, `strata-poly` is compiled with HIP. The engine's tiny
   the score buffer takes `rows * max_context * 4` bytes, 64 MiB at 262,144 context) and `STRATA_NEMO_ROUTE_CHUNK`
   sets the prompt grouped-expert route chunk (default 512; 2,048 measured about 2% faster at 15K, with about 10
   fewer VRAM experts).
+- On an RTX 30 or newer, a tensor-core kernel (from PolyStrata poly.19) scores the prompt indexer by itself.
+  `STRATA_NEMO_IDX_TC=0` turns it off. PhorelStrata has not been run on those cards yet.
 - Routed experts live in the shared expert cache. Experts resident in VRAM run through `native_mmvq` /
   `native_mmvq_slots`; uncached experts run on the CPU with PolyStrata's quant kernels (`cpu_experts`) for each layer's
   tensor type. On AVX-512 CPUs, `cpu_mxfp4_avx512.cpp` adds two-weight-row MXFP4 kernels with prepared Q8_0 activations

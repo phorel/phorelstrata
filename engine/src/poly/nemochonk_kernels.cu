@@ -2877,7 +2877,11 @@ void idx_score4(const float* q, const float* w, const uint16_t* keys, float* sco
     }
 #elif !defined(STRATA_USE_HIP)
     (void) idx_wmma;
-    if (rows >= 8 && n_pool >= 128 && nemo_cuda_sm80_card()) {
+    static const bool idx_tc = [] {
+        const char* v = std::getenv("STRATA_NEMO_IDX_TC");
+        return !(v && v[0] == '0');
+    }();
+    if (idx_tc && rows >= 8 && n_pool >= 128 && nemo_cuda_sm80_card()) {
         const dim3 grid((unsigned) ((n_pool + kIdxTcIter * 64 - 1) / (kIdxTcIter * 64)),
                         (unsigned) ((rows + 7) / 8));
         idx_score4_cuda_tc_kernel<<<grid, 128, 0, s>>>(q, w, keys, score, score_stride, rows, (long long) pos,
