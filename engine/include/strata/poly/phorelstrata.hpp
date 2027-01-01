@@ -2,7 +2,7 @@
 
 // PhorelStrata's version and the logo it shows at a start. STRATA_VERSION stays the engine version the server
 // compares features by.
-#define PHORELSTRATA_VERSION "0.2.2"
+#define PHORELSTRATA_VERSION "0.2.3"
 
 inline constexpr const char* kPhorelstrataBanner = R"x(  @@@@@@@@@@@@@@@@
   @@@@@@@@@@@@@@@@@@
