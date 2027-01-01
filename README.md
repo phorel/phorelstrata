@@ -47,7 +47,7 @@ Reserving a larger context costs almost no speed, but filling it does. With 115K
 
 The lead varies with the state of the PC: on different test days, NemoChonk IQ2_S wrote 1.4x to 1.8x faster than poly.19.
 
-Slow runs are included in the averages, and each dot is one run. All of this was measured on one PC: RTX 2060 SUPER 8 GB, Ryzen 5 3600, 32 GB of RAM, Linux. Newer cards will probably gain less on prompts, because part of that speedup is specific to RTX 20 cards. Results from other PCs are very welcome.
+Slow runs are included in the averages, and each dot is one run. Qwen4 was tested with `--prompt-int8` on both engines, which reads prompts slightly less exactly. All of this was measured on one PC: RTX 2060 SUPER 8 GB, Ryzen 5 3600, 32 GB of RAM, Linux. Newer cards will probably gain less on prompts, because part of that speedup is specific to RTX 20 cards. Results from other PCs are very welcome.
 
 ## Built on PolyStrata
 
