@@ -117,3 +117,5 @@ Problems or results from your PC? Open an [issue](https://github.com/phorel/phor
 ## License
 
 [MIT](LICENSE), the same as PolyStrata. A few parts and every model have [their own licenses](docs/HOW_IT_WORKS.md#license).
+
+Made by [phorel](https://phorel.net).
