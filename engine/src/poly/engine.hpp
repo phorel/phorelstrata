@@ -2967,7 +2967,8 @@ protected:
     size_t layout_prompt_buffers(int cap_rows, bool assign);
     size_t reclaimable_cache_headroom();
     int64_t regrow_ms_ = 0;   ///< end_read()'s last try to give the expert cache back what a read cut
-    void take_prompt(int need_rows = 0);
+    /// `may_cut`: the caller reads in calls of prompt_cap_rows_ rows, so a card short of VRAM may map fewer rows.
+    void take_prompt(int need_rows = 0, bool may_cut = false);
     void lend_prompt();
     /// The scratch in two layouts (scratch_layouts()): one for a call of fewer than kStageRows tokens, which stays,
     /// and one for a prompt's batch, which is part of prompt_map_ and lent with it.  use_scratch(true) gives the

@@ -15724,7 +15724,7 @@ size_t Engine::reclaimable_cache_headroom() {
     return (size_t) std::min<uint64_t>(room, (uint64_t) SIZE_MAX);
 }
 
-void Engine::take_prompt(int need_rows) {
+void Engine::take_prompt(int need_rows, bool may_cut) {
     finish_async_loan_return(true);
 #if defined(STRATA_GPU_METAL)
     const int target_rows = metal_scratch_target_rows(need_rows);
@@ -15762,8 +15762,8 @@ void Engine::take_prompt(int need_rows) {
             want_rows = std::clamp((need_rows + 255) / 256 * 256, std::min(rows_, 256), rows_);
         if (!prompt_lent_ && prompt_cap_rows_ > want_rows) want_rows = prompt_cap_rows_;
     }
-    const size_t want_bytes = prompt_lends_ ? layout_prompt_buffers(want_rows, false) : prompt_bytes_;
-    const bool need_prompt = prompt_lends_ && (prompt_lent_ || prompt_map_.mapped < want_bytes);
+    size_t want_bytes = prompt_lends_ ? layout_prompt_buffers(want_rows, false) : prompt_bytes_;
+    bool need_prompt = prompt_lends_ && (prompt_lent_ || prompt_map_.mapped < want_bytes);
     if (!need_prompt && !work_lent_) {
         if (prompt_lends_ && prompt_cap_rows_ != want_rows) layout_prompt_buffers(want_rows, true);
         if (two_scratch_ && !prompt_scratch_) use_scratch(true);
@@ -15772,16 +15772,32 @@ void Engine::take_prompt(int need_rows) {
     if (up_) ck(cudaStreamSynchronize(cs(up_)), "a prompt's buffers");
     sync_st("a prompt's buffers");
     const size_t grain = pool_on_ ? pg_ : grain_;
-    const size_t target_prompt = up_to(want_bytes, grain);
     const size_t cur_prompt = prompt_lent_ ? 0 : prompt_map_.mapped;
-    const size_t mine = need_prompt && target_prompt > cur_prompt ? target_prompt - cur_prompt : 0;
-    const size_t want = mine + (work_lent_ ? up_to(work_bytes_, grain) : 0);
+    const auto wanted = [&] {
+        const size_t target = up_to(want_bytes, grain);
+        return (need_prompt && target > cur_prompt ? target - cur_prompt : 0) +
+               (work_lent_ ? up_to(work_bytes_, grain) : 0);
+    };
+    size_t want = wanted();
+    // Other programs can take VRAM after the load, until a whole batch's buffers do not fit with every expert out of
+    // VRAM: every prompt failed then, however short.  Half the rows, until they fit, read it in more calls instead.
+    const int asked_rows = want_rows;
+    const int least_rows = std::max(prompt_lent_ ? 0 : prompt_cap_rows_, 512);
+    const auto cut_rows = [&] {
+        if (!may_cut || !need_prompt || pool_on_ || want_rows <= least_rows) return false;
+        want_rows = std::max((want_rows / 2 + 255) / 256 * 256, least_rows);
+        want_bytes = layout_prompt_buffers(want_rows, false);
+        need_prompt = prompt_lent_ || prompt_map_.mapped < want_bytes;
+        want = wanted();
+        return true;
+    };
     size_t free_b = 0, total_b = 0;
     ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
     free_b = wddm_clamp_free_bytes(free_b);
     if (vram_physical_) free_b = sizing_free_bytes(free_b);   // --vram-physical: the card's own free VRAM (NVML)
     free_b = linux_hip_uma_clamp_free(free_b, false);
     if (pool_on_) free_b = vpool_bytes();
+    while (free_b + (exp_ ? arena_.mapped : 0) < want + (size_t(64) << 20) && cut_rows()) {}
     const size_t quarter = pool_on_ ? 0 : (size_t(std::max(reserve_mib_, 0)) << 20) / 4;
     if (exp_ && free_b < want + quarter) {
         const size_t need = want + quarter - free_b;
@@ -15821,10 +15837,20 @@ void Engine::take_prompt(int need_rows) {
         }
     };
     if (need_prompt) {
-        map(prompt_map_, want_bytes, "a prompt's buffers");
+        for (;;) {
+            try {
+                map(prompt_map_, want_bytes, "a prompt's buffers");
+                break;
+            } catch (const std::runtime_error&) {
+                if (!cut_rows()) throw;
+            }
+        }
         prompt_lent_ = false;
         on_prompt_mapped();
     }
+    if (want_rows < asked_rows)
+        std::fprintf(stderr, "strata-poly: VRAM is short: this prompt is read %d tokens at a time, not %d\n", want_rows,
+                     asked_rows);
     if (prompt_lends_ && prompt_cap_rows_ != want_rows) layout_prompt_buffers(want_rows, true);
     if (work_lent_) {
         map(work_map_, work_bytes_, "the prompt products' work memory");
@@ -42034,10 +42060,13 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
     const int prompt_need = prompt_lends_
         ? ((n_marks > 0 || n_co > 0 || all > rows_) ? rows_ : all)
         : std::min(rows_, all);
+    // (one card's read without a draft model, whose calls below can be as short as the buffers)
+    const bool cut_ok = prompt_lends_ && two_scratch_ && n_co == 0 && !next_ && !pass_ && !split_ && !draft_ &&
+                        !opt_.dump && carry_rows() == 0;
     if (!short_no_stage_read) {
         if (opt_.prefill_cache_bias > 0.f && all >= moe_stage_min_rows()) sync_prefill_bias();
         if (all >= moe_stage_min_rows() || (n_co > 0 && two_scratch_ && (!prompt_scratch_ || buf_rows_ < rows_)))
-            take_prompt(prompt_need);
+            take_prompt(prompt_need, cut_ok);
     }
     for (const Image& im : images_)
         if (im.at < pos_ + n && im.at + im.n > pos_)
@@ -42155,7 +42184,8 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
         short_no_stage_read ? std::min(rows_, direct_cap)
                             : (metal_scratch_shrink_eligible_ ? std::max(1, std::min(rows_, buf_rows_)) : rows_);
 #else
-    const int call_max_rows = rows_;
+    const int call_max_rows =
+        cut_ok && !prompt_lent_ && prompt_cap_rows_ > 0 ? std::min(rows_, prompt_cap_rows_) : rows_;
 #endif
     int lead_last_call = -1;
     std::vector<int> co_last_call((size_t) std::max(0, n_co), -1);
