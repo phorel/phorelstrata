@@ -92,7 +92,7 @@ The easiest way is the included [launcher](launcher/README.md): the first time y
 To set them by hand, add them to `"args"` in `terminal/strata-<model>.json`, each word as its own item, and restart. `--max-context` is already there, so change its value.
 
 ```
---max-context 96000 --threads 6 --kv q8_0 --vram-reserve-mib 340 --prompt-batch 2048 --ram-experts-mib 17500
+--max-context 96000 --threads 6 --kv q8_0 --prompt-batch 2048 --ram-experts-mib 17500
 ```
 
 As written in the file: `"--threads", "6", "--kv", "q8_0"` and so on.
@@ -100,7 +100,7 @@ As written in the file: `"--threads", "6", "--kv", "q8_0"` and so on.
 - `--threads`: the number of physical CPU cores.
 - `--ram-experts-mib`: how much RAM is locked for experts. 17500 is for 32 GB of RAM; use about 10500 with 16 GB available.
 - `--prompt-batch`: how many tokens of a prompt are read at once. We benchmarked with 4096, but that takes more VRAM while reading, so 2048 is the safer choice on 8 GB cards. Before 0.2.3, 4096 could fail with "no VRAM for a prompt's buffers" when other programs used VRAM too.
-- `--vram-reserve-mib`: VRAM to keep free for other programs. Raise it if you run out of VRAM.
+- `--vram-reserve-mib` (not in the line above): VRAM to keep free for other programs. The engine picks a value itself; raise it if you run out of VRAM.
 
 **Worth trying on PCIe 4.0 or newer:** `STRATA_NEMO_AHEAD` uploads experts for NemoChonk's next layer early. It didn't help on our PCIe 3.0 card, so it's off by default. To try it, add this to `terminal/strata-<model>.json` (or to the `"env"` block if there already is one) and restart. In the launcher it's the `upload ahead` setting.
 

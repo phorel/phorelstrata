@@ -789,8 +789,8 @@ sixteenth when free RAM is within 4 GiB of the model's files.
 Raise it if the desktop or another program runs out of VRAM; lower it for a
 few more experts on the card.
 
-Recommended: 340 for NemoChonk on 8 GB (51-55 tok/s against 37-42 with blank
-on an RTX 2060 SUPER, IQ2_S); blank otherwise."""),
+Recommended: blank. 340 was no faster with NemoChonk IQ2_S on an RTX 2060
+SUPER (50.2 tok/s against 49.7)."""),
 
     F("PS_VRAM_POOL", "VRAM pool", "onoff", "off", "--vram-pool", """\
 PhorelStrata only. Claim the card's VRAM once at load and move it between the
@@ -3132,8 +3132,6 @@ def autofill(model: Model, hw: dict[str, str]) -> tuple[list[Suggestion], list[s
                                   same_pc and cores == 6 and model.arch == "nemochonk"))
         if model.arch == "nemochonk":
             out.append(Suggestion("PS_PROMPT_BATCH", "4096" if vram > 8 else "2048", f"for {vram:g} GB of VRAM"))
-            if vram == 8:
-                out.append(Suggestion("PS_VRAM_RESERVE", "340", "more experts in VRAM than the automatic reserve", same_pc))
             # Measured: 17500 with 32 GB, 10500 with 16 GB available (about 20 GB in total).
             lock = 17500 + (ram - 32) * 1024 if ram >= 32 else min(17500 - (32 - ram) * 583, ram * 1024 - 9500)
             lock = max(0, min(lock, model.size * 1024))
@@ -4197,14 +4195,13 @@ def tune_steps(model: Model, v: dict[str, str], vram: float) -> list[tuple[str, 
     """What to try, the biggest effect first: (setting, values, whether a value is only for when the one before failed).
     Only settings that leave the answers alone."""
     now = lambda key: int(float(v.get(key, "").strip() or 0))
-    reserve = now("PS_VRAM_RESERVE")
-    steps = [("PS_VRAM_RESERVE", [str(n) for n in (340, 450) if not reserve or n < reserve], True)]
-    if model.arch == "nemochonk":
-        # 4096 takes 3 GB while it reads, which an 8 GB card does not have beside a browser
-        sizes = (2048, 4096) if vram > 8.5 else (2048,)
-        steps.append(("PS_PROMPT_BATCH", [str(n) for n in sizes if n > (now("PS_PROMPT_BATCH") or 1024)], False))
+    # 4096 takes 3 GB while NemoChonk reads, which an 8 GB card does not have beside a browser
+    sizes = (2048, 4096) if vram > 8.5 else (2048,)
+    steps = [("PS_PROMPT_BATCH", [str(n) for n in sizes if n > (now("PS_PROMPT_BATCH") or 1024)], False)]
     if poly_mtp_on(model, v):
         steps.append(("PS_DRAFT_CACHE_BOOST", [str(n) for n in (4, 6, 8) if n != now("PS_DRAFT_CACHE_BOOST")], False))
+    reserve = now("PS_VRAM_RESERVE")
+    steps.append(("PS_VRAM_RESERVE", [str(n) for n in (340, 450) if not reserve or n < reserve], True))
     return [s for s in steps if s[1]]
 
 
