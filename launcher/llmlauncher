@@ -1385,7 +1385,11 @@ UD-Q4_K_M 0.0099 against 0.0070 run-to-run noise, top-1 agreement 95.1% vs
 Speed: faster prompts. Measured here on Inkling (2026-11-30): +30% prompt
 reading for IQ4_NL, nothing for the NVFP4 XL.
 
-Recommended: off; on only when prompt speed matters more than exactness."""),
+Qwen4 UD-IQ4_XS on an RTX 2060 SUPER (2027-01-02): about 880 tok/s against 630
+with autofill's settings, 1,010 against 850 with a fully tuned set.
+
+Recommended: on for RTX 20 cards (autofill suggests it); off when exactness
+matters more than prompt speed."""),
 
     F("PS_CPU_SHARE", "CPU share", "optnum", "", "--cpu-share", """\
 PhorelStrata tuning. While a prompt batch stages experts into VRAM, the share
@@ -3122,43 +3126,48 @@ def autofill(model: Model, hw: dict[str, str]) -> tuple[list[Suggestion], list[s
                 (not fits or own == "polystrata"))
     engine = "polystrata" if poly else own if own in have and own != "polystrata" else "llama.cpp"
     if engine in have:
-        out.append(Suggestion("ENGINE", engine, "keeps the busiest experts in VRAM, the rest in RAM" if poly else
+        out.append(Suggestion("ENGINE", engine, "faster writing: the busiest experts in VRAM" if poly else
                               "the whole model fits in VRAM" if fits else "runs this model here"))
     if engine == "polystrata" and not poly_flash(model, model.defaults()):
         context = 128000 if vram >= 12 else 96000 if vram >= 8 else 32000
-        out.append(Suggestion("CTX", str(context), f"for {vram:g} GB of VRAM"))
+        out.append(Suggestion("CTX", str(context), f"room for long chats on {vram:g} GB of VRAM"))
         if cores:
-            out.append(Suggestion("PS_THREADS", f"{cores:g}", "one per CPU core",
+            out.append(Suggestion("PS_THREADS", f"{cores:g}", "faster writing: one thread per CPU core",
                                   same_pc and cores == 6 and model.arch == "nemochonk"))
         if model.arch == "nemochonk":
-            out.append(Suggestion("PS_PROMPT_BATCH", "4096" if vram > 8 else "2048", f"for {vram:g} GB of VRAM"))
+            out.append(Suggestion("PS_PROMPT_BATCH", "4096" if vram > 8 else "2048",
+                                  f"faster prompt reading, sized for {vram:g} GB of VRAM"))
             # Measured: 17500 with 32 GB, 10500 with 16 GB available (about 20 GB in total).
             lock = 17500 + (ram - 32) * 1024 if ram >= 32 else min(17500 - (32 - ram) * 583, ram * 1024 - 9500)
             lock = max(0, min(lock, model.size * 1024))
             out.append(Suggestion("PS_RAM_EXPERTS", str(int(lock // 500 * 500)),
-                                  "leaves RAM for the desktop", same_pc))
+                                  "fewer SSD reads, leaves RAM for the desktop", same_pc))
+        # The engine already does this for NemoChonk. GTX 16 is CUDA 7.5 too, without the tensor cores.
+        if hw.get("cuda") == "7.5" and "RTX" in hw.get("gpu", "") and (model.is_qwen4 or model.arch in (*INKLING_ARCHS, "gemma4")):
+            out.append(Suggestion("PS_PROMPT_INT8", "on", "significantly faster prompt reading, at a small but "
+                                  "non-zero loss in accuracy", same_pc and model.is_qwen4))
     elif engine == "llama.cpp":
         if cores:
-            out.append(Suggestion("THREADS", f"{cores:g}", "one per CPU core"))
+            out.append(Suggestion("THREADS", f"{cores:g}", "faster writing: one thread per CPU core"))
         if fits:
-            out.append(Suggestion("NGL", "99", "every layer fits in VRAM"))
+            out.append(Suggestion("NGL", "99", "faster: every layer fits in VRAM"))
             if model.experts:
-                out.append(Suggestion("NCPUMOE", "0", "every expert fits in VRAM"))
+                out.append(Suggestion("NCPUMOE", "0", "faster: every expert fits in VRAM"))
             if model.size + 2.5 > vram:
-                out.append(Suggestion("CTX", "16000", "little VRAM is left beside the weights"))
+                out.append(Suggestion("CTX", "16000", "prevents running out of VRAM beside the weights"))
         elif model.blocks:
             # Beside the layers: 1 GB for the desktop, 0.8 to compute in, 1.5 for the context.
             room = max(0.0, vram - 3.3)
             if model.experts:
                 on_card = int(max(0.0, room - 0.1 * model.size) / (0.9 * model.size / model.blocks))
-                out.append(Suggestion("NGL", "99", "attention stays in VRAM"))
-                out.append(Suggestion("NCPUMOE", str(max(0, model.blocks - on_card)), "the experts that do not fit in VRAM"))
+                out.append(Suggestion("NGL", "99", "faster: attention stays in VRAM"))
+                out.append(Suggestion("NCPUMOE", str(max(0, model.blocks - on_card)), "prevents running out of VRAM: these experts go to RAM"))
             else:
-                out.append(Suggestion("NGL", str(int(room / (model.size / model.blocks))), "the layers that fit in VRAM"))
+                out.append(Suggestion("NGL", str(int(room / (model.size / model.blocks))), "faster: the layers that fit in VRAM"))
     keep = max(3, round(ram * 0.15))        # for the desktop
     if ram - keep >= 4:
-        out.append(Suggestion("MEM_MAX", f"{ram - keep:g}G", f"leaves {keep} GB for the desktop"))
-        out.append(Suggestion("MEM_HIGH", f"{ram - keep - 1:g}G", "1 GB below MemoryMax"))
+        out.append(Suggestion("MEM_MAX", f"{ram - keep:g}G", f"prevents a frozen PC: leaves {keep} GB for the desktop"))
+        out.append(Suggestion("MEM_HIGH", f"{ram - keep - 1:g}G", "slows the model down before it hits MemoryMax"))
     if model.size > vram + ram - 6:
         slow = hw.get("disk") in ("hard disk", "sata ssd")
         warn.append(f"the model is {model.size:.0f} GB, more than fits in VRAM and RAM together: parts are read from the "
@@ -5296,10 +5305,15 @@ class AutofillScreen(ModalScreen[dict | None]):
 
     def on_mount(self) -> None:
         t = self.query_one("#fill", DataTable)
-        t.add_columns(" ", "setting", "now", "new", "basis", "why")
-        for i, (sug, now) in enumerate(self.changes):
-            t.add_row("✓", BY_KEY[sug.key].label, SHOWN.get(now, now) or "blank", SHOWN.get(sug.value, sug.value),
-                      "measured" if sug.measured else "estimate", sug.why, key=str(i))
+        names = (" ", "setting", "now", "new", "basis")
+        rows = [("✓", BY_KEY[sug.key].label, SHOWN.get(now, now) or "blank", SHOWN.get(sug.value, sug.value),
+                 "measured" if sug.measured else "estimate") for sug, now in self.changes]
+        t.add_columns(*names)
+        # The last column wraps in what the others leave: 2 cells of padding a column, 6 for the border and its padding.
+        used = sum(max(map(len, column)) + 2 for column in zip(names, *rows))
+        t.add_column("what it improves", width=max(20, min(self.app.size.width * 9 // 10, 124) - 6 - used - 2))
+        for i, (row, (sug, _)) in enumerate(zip(rows, self.changes)):
+            t.add_row(*row, sug.why, key=str(i), height=None)
         t.focus()
 
     def action_toggle(self) -> None:
