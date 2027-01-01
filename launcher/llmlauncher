@@ -203,7 +203,7 @@ CACHE_TYPES = ["f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "
 LOAD_MODES = ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
 ONOFF = ["on", "off"]
 FA_MODES = ["on", "off", "auto"]
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 ENGINES = ["llama.cpp", "strata", "polystrata"]
 # What a cycled row shows for a saved value: the confs keep the names they always had.
 SHOWN = {"polystrata": "phorelstrata", "strata": "rustingstrata", "strata-poly": "phorelstrata"}
