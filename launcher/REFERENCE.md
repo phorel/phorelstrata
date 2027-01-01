@@ -120,6 +120,13 @@ result goes to `~/.config/llama-launch/bench.json` and the list's `t/s` column.
 The port has to be free: a server already answering there is not this model.
 `Esc` during the measurement stops it and its server.
 
+**Quick tune** (`F7`) is there for NemoChonk and Qwen4 on PhorelStrata. It starts from the settings on screen and
+tries one change at a time: VRAM reserve, then prompt batch (NemoChonk) or draft cache boost (with MTP). Each try
+starts the server, warms it up, reads a prompt of about 6000 tokens and times a reply. A change is kept when it writes
+5% faster, or reads 10% faster without writing slower. The winner and the start are then measured again, and you choose
+whether to use it. It aims at 10 minutes; a slow PC takes longer. `Esc` stops it and offers what it found so far. It never
+tries settings that change the answers. The tries are in `~/.config/llama-launch/tune-<model>.txt`. The GPU has to be free.
+
 **Calibrate** (`Ctrl+K`) is in the footer only for an engine that has a
 calibration: strata (either build), and PolyStrata for a Flash-Next/Qwen4
 (`qwen4exp`) file with a setup config. It runs inside the same RAM cap as a

@@ -61,7 +61,8 @@ An empty field means the option isn't passed, so the engine uses its own default
 | `F2` | setup | `F6` | suggest settings for this PC |
 | `/` | filter | `Ctrl+B` | measure the speed |
 | `s` | change the sorting | `Ctrl+K` | calibrate, for engines that can |
-| `f` | favorite | `Ctrl+R` | back to the defaults |
+| `f` | favorite | `F7` | quick tune: try faster settings (PhorelStrata with NemoChonk or Qwen4) |
+| | | `Ctrl+R` | back to the defaults |
 | `Ctrl+C`, `Ctrl+V` | copy and paste settings | `Left`, `Right` | change a choice |
 | `d` | delete the model file, asks first | `Ctrl+Up`, `Ctrl+Down` | scroll the explanation |
 | `q` | quit | `Esc` | save and go back |
