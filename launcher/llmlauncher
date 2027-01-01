@@ -203,7 +203,7 @@ CACHE_TYPES = ["f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "
 LOAD_MODES = ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
 ONOFF = ["on", "off"]
 FA_MODES = ["on", "off", "auto"]
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 ENGINES = ["llama.cpp", "strata", "polystrata"]
 # What a cycled row shows for a saved value: the confs keep the names they always had.
 SHOWN = {"polystrata": "phorelstrata", "strata": "rustingstrata", "strata-poly": "phorelstrata"}
@@ -1190,7 +1190,11 @@ the one before is multiplied. Same answers, no more VRAM; it engages only from
 stage ahead's tokens (1,024) a batch. Measured on an RTX 4060 8 GB with Inkling
 UD-Q4_K_XL: a 2,048-token prompt read 534-539 tok/s without, 607-612 with.
 
-Recommended: on for a card that holds only part of the experts."""),
+Qwen4 UD-IQ4_XS on an RTX 2060 SUPER (2027-01-02), 5,500-token prompts: 959 tok/s
+with prompt batch 2048, 878 without the ring, 727 with the ring at the default batch.
+
+Recommended: on for a card that holds only part of the experts, with a prompt
+batch of 2048."""),
 
     F("PS_STAGE_NEXT", "stage next layer", "onoff", "off", "--stage-next 1", """\
 PhorelStrata tuning, main engine only. With stage ring on, a prompt read of one
@@ -3142,6 +3146,9 @@ def autofill(model: Model, hw: dict[str, str]) -> tuple[list[Suggestion], list[s
             lock = max(0, min(lock, model.size * 1024))
             out.append(Suggestion("PS_RAM_EXPERTS", str(int(lock // 500 * 500)),
                                   "fewer SSD reads, leaves RAM for the desktop", same_pc))
+        if model.is_qwen4 and not fits and hw.get("cuda"):     # a pair: the ring without the larger batch reads slower than neither
+            out.append(Suggestion("PS_STAGE_RING", "on", "faster prompt reading, together with prompt batch 2048", same_pc))
+            out.append(Suggestion("PS_PROMPT_BATCH", "2048", "faster prompt reading, together with stage ring", same_pc))
         # The engine already does this for NemoChonk. GTX 16 is CUDA 7.5 too, without the tensor cores.
         if hw.get("cuda") == "7.5" and "RTX" in hw.get("gpu", "") and (model.is_qwen4 or model.arch in (*INKLING_ARCHS, "gemma4")):
             out.append(Suggestion("PS_PROMPT_INT8", "on", "significantly faster prompt reading, at a small but "
