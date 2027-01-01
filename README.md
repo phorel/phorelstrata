@@ -7,9 +7,9 @@
 <br>
 <h1 align="center">An inference engine that runs MoE models at high speeds on hardware with limited VRAM and RAM.</h1>
 
-PhorelStrata is made for models that don't fit in your VRAM, or not even in your RAM. It's goal is to run large MoE models at a good speeds on humble consumer hardware, and to keep that speed when memory runs low instead of slowing to a crawl. It can run strong models on as little 8 GB VRAM and 32 GB RAM.
+PhorelStrata is made for models that don't fit in your VRAM, or not even in your RAM. Its goal is to run large MoE models at good speeds on humble consumer hardware, and to keep that speed when memory runs low instead of slowing to a crawl. It can run strong models on as little as 8 GB VRAM and 32 GB RAM.
 
-It runs many MoE models, but is espcially optimized for these two:
+It runs many MoE models, but is especially optimized for these two:
 
 - **Mistral NemoChonk Nano 95B A7B**: 55 t/s with [ISTA's](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) IQ2_S (a 34 GB file) and 49 t/s with IQ3_S (40 GB, their largest), on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4. 
 - **Qwen4 35B A3B**: 96 t/s at IQ4_XS on the same PC (or well over 100 t/s when using `--tail-skip`, which may cost some accuracy).
