@@ -3129,7 +3129,7 @@ def autofill(model: Model, hw: dict[str, str]) -> tuple[list[Suggestion], list[s
             out.append(Suggestion("PS_THREADS", f"{cores:g}", "one per CPU core",
                                   same_pc and cores == 6 and model.arch == "nemochonk"))
         if model.arch == "nemochonk":
-            out.append(Suggestion("PS_PROMPT_BATCH", "4096" if vram >= 8 else "2048", f"for {vram:g} GB of VRAM", same_pc))
+            out.append(Suggestion("PS_PROMPT_BATCH", "4096" if vram > 8 else "2048", f"for {vram:g} GB of VRAM"))
             if vram == 8:
                 out.append(Suggestion("PS_VRAM_RESERVE", "340", "more experts in VRAM than the automatic reserve", same_pc))
             # Measured: 17500 with 32 GB, 10500 with 16 GB available (about 20 GB in total).
