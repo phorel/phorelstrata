@@ -213,7 +213,7 @@ main { flex: 1; min-height: 0; display: flex; }
 }
 /* The name in the header is a link to the project (#5510); it keeps the look of the name. Focus uses the global ring. */
 a.st-header__brand { color: inherit; text-decoration: none; }
-.st-header__brand .st-logo { display: block; height: 30px; width: auto; }
+.st-header__brand .st-logo { display: block; height: 17px; width: auto; }
 a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; }
 /* The tab strip keeps a width it can scroll. The pill's text hides only when the header row overflows (fitHeader in app.js).
    Load / Unload (PR #3550) sits in the row: 7.5rem of tabs plus its 7.75rem fit from 458px; below that the tighter floors keep
@@ -245,10 +245,10 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 }
 @media (max-width: 560px) {
   .metrics { grid-template-columns: minmax(0, 1fr); }
+  .st-header__brand .st-logo { height: 11.5px; }
 }
 @media (max-width: 480px) {
   .st-header { padding: 0 var(--st-s-2); gap: 6px; }
-  .st-header__brand .st-logo { height: 24px; }
   .st-tabs { gap: 2px; padding: 3px; }
   .st-tab { padding: 0 8px; }
   .composer-hint { display: none; }
