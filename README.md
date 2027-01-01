@@ -11,7 +11,7 @@ PhorelStrata is made for models that don't fit in your VRAM, or not even in your
 
 It runs many MoE models, but gets the most out of two:
 
-- **Mistral NemoChonk Nano 95B A7B**: 55 t/s with ISTA's IQ2_S (a 34 GB file) and 49 t/s with IQ3_S (40 GB, their largest), on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4.
+- **Mistral NemoChonk Nano 95B A7B**: 55 t/s with [ISTA's](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) IQ2_S (a 34 GB file) and 49 t/s with IQ3_S (40 GB, their largest), on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4.
 - **Qwen4 35B A3B**: 96 t/s at IQ4_XS on the same PC (or well over 100 t/s when using `--tail-skip`, which may cost some accuracy).
 
 ## What makes it different
@@ -81,7 +81,7 @@ Add an OpenAI-compatible provider with the address `http://127.0.0.1:8080/v1`. A
 
 Open **http://127.0.0.1:8080** in a browser to see the speed, memory use and recent requests live. It's a monitor, not a chat page: to chat, connect an app as in step 2.
 
-<img width="1280" alt="The monitor page while NemoChonk IQ3_S is writing on an RTX 2060 SUPER" src="docs/images/monitor.png" />
+<img width="1280" alt="The monitor page while NemoChonk IQ2_S is writing on an RTX 2060 SUPER" src="docs/images/monitor.png" />
 
 **4. Tune it**
 
