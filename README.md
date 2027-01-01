@@ -11,8 +11,8 @@ PhorelStrata is made for models that don't fit in your VRAM, or not even in your
 
 It runs many MoE models, but gets the most out of two:
 
-- **Mistral NemoChonk Nano 95B A7B**: 55 t/s with ISTA's IQ2_S (a 34 GB file) and 48 t/s with IQ3_XXS (37 GB), on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4.
-- **Qwen4 35B A3B**: 92 t/s at IQ4_XS on the same PC (or well over 100 t/s when using `--tail-skip`, which may cost some accuracy).
+- **Mistral NemoChonk Nano 95B A7B**: 55 t/s with ISTA's IQ2_S (a 34 GB file) and 49 t/s with IQ3_S (40 GB, their largest), on an RTX 2060 SUPER with 8 GB VRAM and 32 GB DDR4.
+- **Qwen4 35B A3B**: 96 t/s at IQ4_XS on the same PC (or well over 100 t/s when using `--tail-skip`, which may cost some accuracy).
 
 ## What makes it different
 
@@ -26,23 +26,26 @@ It runs many MoE models, but gets the most out of two:
 
 All engines use settings tuned for the same PC.
 
-**Against PolyStrata poly.19**, the newest version we tested, NemoChonk IQ2_S writes 1.7x faster at 96K context, reads prompts 8.6x faster and handles a picture 3x faster:
+**Against PolyStrata poly.19**, the newest normal release when we tested:
 
-<img width="2800" alt="Speed of PhorelStrata 0.2.0 and PolyStrata poly.19 at 96K and 128K context, on NemoChonk IQ2_S" src="docs/images/speed-poly19.png" />
+- **NemoChonk IQ3_S** writes 2x faster, reads a 5K prompt 9x faster and handles a picture 4 to 5x faster.
+- **NemoChonk IQ2_S** writes about 1.5x faster, reads a 5K prompt 8.5x faster and handles a picture 3 to 5x faster.
+- **Qwen4** writes 1.2x faster. Prompts and pictures are equally fast.
 
-PhorelStrata 0.2.2 is as fast as 0.2.0 on this PC. The earlier tests cover more models, llama.cpp and low RAM:
+<img width="2800" alt="Speed of PhorelStrata 0.2.2 and PolyStrata poly.19 on NemoChonk IQ3_S and IQ2_S and Qwen4 IQ4_XS, at 128K and 256K context" src="docs/images/speed-poly19.png" />
 
-- **Against PolyStrata poly.18**, NemoChonk IQ2_S writes 1.5x faster, reads prompts 8x faster and handles a picture 3.5x faster. With 16 GB of RAM available it writes 3.2x faster.
-- **Against llama.cpp**, NemoChonk IQ2_S writes 2.3x faster, reads prompts 1.2x faster and handles a picture 1.3x faster. The other tests have not been run on llama.cpp yet.
-- **On Qwen4** it writes about 20% faster than PolyStrata. Prompts and pictures are equally fast.
+Reserving a larger context costs almost no speed, but filling it does. With 115K tokens in the context, NemoChonk IQ3_S still writes at 33 t/s, where PolyStrata drops to 3 to 13 t/s. One run per engine, except PhorelStrata's 30K step:
 
-As the next graph shows, with larger quants or less available RAM the speeds hold up much better than PolyStrata's, which becomes very slow and uneven in those situations.
+<img width="2800" alt="Writing and reading speed of NemoChonk IQ3_S with up to 115K tokens in the context, on PhorelStrata 0.2.2 and PolyStrata poly.19" src="docs/images/speed-filled-context.png" />
+
+**Earlier tests**, with PhorelStrata 0.2.0 and PolyStrata poly.18, also cover llama.cpp and low RAM:
+
+- **Against llama.cpp**, NemoChonk IQ2_S writes 2.3x faster, reads prompts 1.2x faster and handles a picture 1.3x faster. The other models have not been run on llama.cpp yet.
+- **With only 16 GB of RAM available**, NemoChonk IQ2_S writes at 36 t/s, 3.2x faster than PolyStrata.
 
 <img width="2800" alt="Speed of PhorelStrata, PolyStrata poly.18 and llama.cpp with 8 GB VRAM, all tuned" src="docs/images/speed-tuned.png" />
 
-A larger context hardly changes PhorelStrata's writing speed. With 128K instead of 96K, NemoChonk IQ2_S goes from 55 to 54 t/s and Qwen4 from 95 to 92 t/s. The context is reserved in these tests, but not filled:
-
-<img width="2800" alt="Speed of PhorelStrata and PolyStrata poly.18 at 96K and 128K context, on NemoChonk IQ2_S and Qwen4 IQ4_XS" src="docs/images/speed-contexts.png" />
+The lead varies with the state of the PC: on different test days, NemoChonk IQ2_S wrote 1.4x to 1.8x faster than poly.19.
 
 Slow runs are included in the averages, and each dot is one run. All of this was measured on one PC: RTX 2060 SUPER 8 GB, Ryzen 5 3600, 32 GB of RAM, Linux. Newer cards will probably gain less on prompts, because part of that speedup is specific to RTX 20 cards. Results from other PCs are very welcome.
 
