@@ -71,13 +71,19 @@ Setup asks a few questions, then starts the model. Next time, `./setup.sh` start
 
 To compile the engine yourself, add `--build`. That takes the CUDA 13 toolkit, CMake and a C++20 compiler.
 
-For NemoChonk, setup may warn that you have too little VRAM or RAM. Its estimates are for a larger file (53 GB). The IQ2_S and IQ3_XXS files run on 8 GB VRAM and 32 GB RAM, so you can continue.
+For NemoChonk, setup may warn that you have too little VRAM or RAM. Its estimates are for a larger file (53 GB). The IQ2_S, IQ3_XXS and IQ3_S files run on 8 GB VRAM and 32 GB RAM, so you can continue.
 
 **2. Connect your app**
 
-Add an OpenAI-compatible provider with the address `http://127.0.0.1:8080/v1`. Any API key and model name work. Apps for Anthropic's API use `http://127.0.0.1:8080`. Open that address in a browser to see a live monitor.
+Add an OpenAI-compatible provider with the address `http://127.0.0.1:8080/v1`. Any API key and model name work. Apps for Anthropic's API use `http://127.0.0.1:8080`.
 
-**3. Tune it**
+**3. Watch it work**
+
+Open **http://127.0.0.1:8080** in a browser to see the speed, memory use and recent requests live. It's a monitor, not a chat page: to chat, connect an app as in step 2.
+
+<img width="1280" alt="The monitor page while NemoChonk IQ3_S is writing on an RTX 2060 SUPER" src="docs/images/monitor.png" />
+
+**4. Tune it**
 
 Don't skip this for NemoChonk: on our PC, a fresh install of IQ2_S wrote 22-26 t/s with setup's own settings and 48-52 t/s with the ones below.
 
