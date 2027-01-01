@@ -219,7 +219,7 @@ function checklist(missing) {
   return missing.map((m) => '- [ ] ' + m).join('\n');
 }
 
-const CONTRIB = 'https://github.com/simplexai-labs/PolyStrata/blob/main/.github/CONTRIBUTING.md';
+const CONTRIB = 'https://github.com/phorel/phorelstrata/blob/phorelstrata/.github/CONTRIBUTING.md';
 
 function intakeComment(isPull, missing) {
   return [

@@ -249,7 +249,7 @@ test('AMD split report: a missing self-test line is named', () => {
 
 test('bot links point at this repository', () => {
   const m = c.intakeComment(false, ['a']);
-  assert.ok(m.includes('simplexai-labs/PolyStrata'));
+  assert.ok(m.includes('phorel/phorelstrata'));
   assert.ok(!m.includes('Niko1221/Strata'));
 });
 
