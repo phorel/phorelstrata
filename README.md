@@ -20,7 +20,7 @@ It runs many MoE models, but is especially optimized for these two:
 - **Less waiting.** The graphics card, CPU and SSD work at the same time, and moving experts in and out of VRAM doesn't hold up the card's other work.
 - **Tuned for RTX 20 cards.** They get their own GPU kernels, and NemoChonk prompts run on the graphics card instead of the CPU.
 - **Pictures take less RAM.** NemoChonk's image encoder needs 2 GB of RAM instead of 6.5 GB, with identical output.
-- **Comes with a launcher.** [llmlauncher](launcher/README.md) is a terminal program that picks a model, suggests settings for your PC and starts it.
+- **Comes with a launcher.** [llmlauncher](launcher/README.md) is a terminal program that picks a model, suggests the best settings for your PC and starts it.
 
 ## Speed
 
