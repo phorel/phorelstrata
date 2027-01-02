@@ -20,7 +20,7 @@ It runs many MoE models, but is especially optimized for these two:
 - **Less waiting.** The graphics card, CPU and SSD work at the same time, and moving experts in and out of VRAM doesn't hold up the card's other work.
 - **Tuned for RTX 20 cards.** They get their own GPU kernels, and NemoChonk prompts run on the graphics card instead of the CPU.
 - **Pictures take less RAM.** NemoChonk's image encoder needs 2 GB of RAM instead of 6.5 GB, with identical output.
-- **Comes with a launcher.** [llmlauncher](launcher/README.md) is a terminal program that picks a model, suggests the best settings for your PC and starts it.
+- **Comes with a launcher.** [llmlauncher](launcher/README.md) is a terminal program that lets you select a model, finds the optimal settings for your PC, lets you customize settings and starts it. The launcher will remember your setting the next session. It also lets you copy settings to other models, speedtest,etc.
 
 ## Speed
 
@@ -57,7 +57,7 @@ Look in PolyStrata's repository for its supported models, its own benchmarks, an
 
 ## How to use it
 
-You need Linux, an NVIDIA RTX 20 card or newer, and a model as a GGUF file, preferably on an SSD. Setup downloads the engine ready-made (beta, built for RTX 20 to 50 cards, but so far only tested on an RTX 2060 SUPER).
+You need Linux, an NVIDIA RTX 20 card or newer (AMD should work aswell but not tested by me), and a model as a GGUF file, preferably on an SSD. Setup downloads the engine ready-made (beta, built for RTX 20 to 50 cards, but so far only tested on an RTX 2060 SUPER).
 
 **1. Install**
 
