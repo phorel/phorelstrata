@@ -141,6 +141,9 @@ On Linux with an AMD card, `strata-poly` is compiled with HIP. The engine's tiny
   replaces flat attention KV caches with a fixed-budget hot VRAM slab and compressed host tier, including per-sequence
   pools for `--batch > 0`, conversation snapshot save/load (`row_format_tag()`), and `--layer-split` across multiple
   GPUs. `--basinkv-hot-quant q8_0` is not implemented on NemoChonk yet.
+  **Warning: leave `--basinkv` off for now.** With PhorelStrata 0.2.3 on an RTX 2060 SUPER (IQ3_S, 128K context), 3 of 4
+  answers after a 28,000-token prompt broke off early, with "non-finite logits" in the log of the two we looked into.
+  Without it, 4 of 4 were fine.
 - Pictures: `tools/vision/own` reads the mmproj geometry (`vit_geometry.cpp`, projector `pixtral`), prepares the
   picture exactly as mtmd's dynamic-size preprocessor (bicubic with padding, 8 to 1,024 merged tokens), and runs the
   tower on the GPU (`vit_gpu.cu`, CUDA and HIP) or on the CPU (`vit_cpu.cpp`). The reader returns merged patch rows and
