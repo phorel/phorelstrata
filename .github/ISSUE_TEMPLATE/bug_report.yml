@@ -65,7 +65,7 @@ body:
     attributes:
       label: PhorelStrata version
       description: "In the app: Settings > About. In the Terminal: `strata --version`. From source: the About tab of the web page, or `engine` in `GET /v1/status`, or the git commit."
-      placeholder: "PhorelStrata 0.2.3"
+      placeholder: "PhorelStrata 0.3.0"
     validations:
       required: true
   - type: input

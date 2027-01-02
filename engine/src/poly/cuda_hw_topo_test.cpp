@@ -613,6 +613,48 @@ void test_tier_whitelist_matrix() {
         CHECK(defaults_equal(cuda_tier_defaults_early(topo, false, true, false), baseline));
     }
 
+    // 4b. sm75-linux-partial (RTX 20, all_cached == false, !split)
+    {
+        CudaHwTopo topo = make_sm89_24g_linux_topo(8 * kGiB);
+        topo.sm_major = 7;
+        topo.sm_minor = 5;
+        topo.host_ram_bytes = 31 * kGiB;
+        CudaTierContext ctx{};
+        ctx.all_cached = false;
+        ctx.split = false;
+        CHECK(is_cuda_sm75_linux_partial_tier(topo, ctx));
+        CHECK(std::strcmp(cuda_tier_profile_name(topo, ctx, true), "sm75-linux-partial") == 0);
+        const CudaTierDefaults d = cuda_tier_defaults(topo, ctx, true);
+        CHECK(d.cuda_moe_agg);
+        CHECK(d.cuda_agg_ring_stage == 3);
+        CHECK(d.cuda_agg_ring_stage_cap_mib == 192);
+        CHECK(d.cuda_agg_win_outer == 17408);
+        CHECK(d.cuda_agg_embed_bcast && d.cuda_agg_defer_save);
+        CHECK(!d.cuda_agg_async_return);
+        CHECK(!d.stage_lend_decode);
+        CHECK(defaults_equal(cuda_tier_defaults(topo, ctx, false), baseline));
+
+        const auto rejected = [&](const CudaHwTopo& t, const CudaTierContext& c) {
+            CHECK(!is_cuda_sm75_linux_partial_tier(t, c));
+            CHECK(defaults_equal(cuda_tier_defaults(t, c, true), baseline));
+        };
+        CudaTierContext other = ctx;
+        other.all_cached = true;
+        rejected(topo, other);
+        other = ctx;
+        other.split = true;
+        rejected(topo, other);
+        CudaHwTopo t = topo;
+        t.host_ram_bytes = 16 * kGiB;
+        rejected(t, ctx);
+        t = topo;
+        t.total_vram_bytes = 6 * kGiB;
+        rejected(t, ctx);
+        t = topo;
+        t.sm_minor = 0;
+        rejected(t, ctx);
+    }
+
     // 5. Zero-extrapolation rejections (profile == "baseline" and exact pre-Phase-4 defaults)
     {
         auto assert_baseline = [&](const CudaHwTopo& topo, const CudaTierContext& ctx) {

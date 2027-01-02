@@ -3962,6 +3962,21 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                          n_stream_chunks);
         }
         const double cc0 = pmode ? nemo_now_ms() : 0.0;
+        // The copied experts run as soon as they are there, beside the CPU's: launched after those, they kept the card
+        // idle for the time the CPU took.  st_ is the thread's until the join.
+        std::exception_ptr stream_err;
+        std::jthread stream_thr;
+        if (cpu_any && n_stream_chunks > 0)
+            stream_thr = std::jthread([&] {
+                try {
+                    ck(cudaSetDevice(device_), "streamed experts");
+                    if (copy_thr.joinable()) copy_thr.join();
+                    if (copy_err != cudaSuccess) return;
+                    for (int ci = n_res_chunks; ci < n_total_chunks; ++ci) launch_chunk(ci);
+                } catch (...) {
+                    stream_err = std::current_exception();
+                }
+            });
         if (cpu_any) ram_want(il, prompt_ce_);
         if (cpu_any)
             strata::poly::cpu_experts(*workers_, prompt_ce_.data(), (int) prompt_ce_.size(), n, (int) L.gu_type,
@@ -3969,6 +3984,9 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                                       lat_h, nullptr, nullptr, nullptr, 0.f, 0.f, true);
         if (pmode) nemo_prof_add(19, nemo_now_ms() - cc0);
         const double join_t0 = route_stats ? nemo_now_ms() : 0.0;
+        const bool streamed = stream_thr.joinable();
+        if (streamed) stream_thr.join();
+        if (stream_err) std::rethrow_exception(stream_err);
         if (copy_thr.joinable()) copy_thr.join();
         if (route_stats)
             std::fprintf(stderr, "nemo stream il=%d selected=%d hits=%d misses=%d bytes=%.1fMiB copy=%.2f join=%.2f ms\n",
@@ -3976,7 +3994,8 @@ void Nemochonk::moe_ffn(const Block& B, int il, int n) {
                          (double) copy_list.size() * (double) gqa_slot_stride_ / 1048576.0,
                          copy_elapsed.load(std::memory_order_relaxed), nemo_now_ms() - join_t0);
         if (copy_err != cudaSuccess) ck(copy_err, "streamed expert copy");
-        for (int ci = n_res_chunks; ci < n_total_chunks; ++ci) launch_chunk(ci);
+        if (!streamed)
+            for (int ci = n_res_chunks; ci < n_total_chunks; ++ci) launch_chunk(ci);
         if (n_total_chunks > 0) {
             if (cpu_any) {
                 ck(cudaMemcpyAsync(gqa_cpu_dev_, lat_h, nl * sizeof(float), cudaMemcpyHostToDevice, cs(st_)),

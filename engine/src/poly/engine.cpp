@@ -42060,9 +42060,9 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
     const int prompt_need = prompt_lends_
         ? ((n_marks > 0 || n_co > 0 || all > rows_) ? rows_ : all)
         : std::min(rows_, all);
-    // (one card's read without a draft model, whose calls below can be as short as the buffers)
-    const bool cut_ok = prompt_lends_ && two_scratch_ && n_co == 0 && !next_ && !pass_ && !split_ && !draft_ &&
-                        !opt_.dump && carry_rows() == 0;
+    // (one card's read, whose calls below can be as short as the buffers)
+    const bool cut_ok = prompt_lends_ && two_scratch_ && n_co == 0 && !next_ && !pass_ && !split_ && !opt_.dump &&
+                        carry_rows() == 0;
     if (!short_no_stage_read) {
         if (opt_.prefill_cache_bias > 0.f && all >= moe_stage_min_rows()) sync_prefill_bias();
         if (all >= moe_stage_min_rows() || (n_co > 0 && two_scratch_ && (!prompt_scratch_ || buf_rows_ < rows_)))
