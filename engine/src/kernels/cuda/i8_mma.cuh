@@ -80,7 +80,8 @@ __host__ __device__ constexpr int i8m_rows(int t, int nj) {
 // (Q3_K experts 578 -> 642, IQ3_XXS 473 -> 498, Q6_K 345 -> 363 with two).
 __host__ __device__ constexpr int i8m_tiles_a(int t, int nj, int wr = 64) { return wr == 128 || (nj == 8 && (t == 8 || t == 12 || t == 13)) ? 2 : 1; }
 
-template <int T, int NJ, int WR, bool RAW = false>
+// T75: the layout on Turing
+template <int T, int NJ, int WR, bool RAW = false, bool T75 = false>
 struct I8mSmem {
     static constexpr int MT = 16 * NJ;                                           // activation rows of a tile
     static constexpr int GW = !i8_gg_type(T) && i8_grid_words(T) > 4 ? (i8_grid_words(T) + 3) / 4 * 4 : 0;
@@ -101,7 +102,7 @@ struct I8mSmem {
 #else
     // Q4_K's and Q5_K's widest tile was 640 bytes more than the 64 KiB Turing gives a block: the rows of Y go into the
     // spare words of the activation rows, and the scales' blocks lie without a gap.
-    static constexpr bool TIGHT = PK && NJ == 8 && !RAW;
+    static constexpr bool TIGHT = T75 && PK && NJ == 8 && !RAW;
 #endif
     static constexpr int XSTR = MT / 2 * XQ + (TIGHT ? 0 : 4);                   // floats a block: +4 spreads the blocks over the banks
     static constexpr int S16 = MT + 4;
@@ -548,7 +549,11 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
                                                     const int32_t* __restrict__ ids, const int32_t* __restrict__ from,
                                                     const long long* __restrict__ at, float* __restrict__ Y, long long ldy) {
 #if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750) || I8M_HIP   // (a pass for an older card compiles this empty: the host asks i8m_arch_kernel / i8m_card first)
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    using SM = I8mSmem<T, NJ, WR, RAW, true>;
+#else
     using SM = I8mSmem<T, NJ, WR, RAW>;
+#endif
     constexpr int MT = SM::MT, LDS = SM::LDS, LDB = SM::LDB, XQ = SM::XQ, XSTR = SM::XSTR;
     // NT threads.  A warp multiplies NA tiles of 16 weight rows (two where the activation rows are many: each piece of
     // them read out of shared memory goes into two products) with NJW tiles of 8 activation rows; RG warps side by
@@ -1408,10 +1413,10 @@ I8mCard i8m_card() {
 }
 
 template <int T, int NJ, int WR, bool RAW>
-bool i8m_launch(int dev, dim3 grid, cudaStream_t s, const uint8_t* W, size_t mat_bytes, size_t row_bytes, int n_out, int K,
+bool i8m_launch(const I8mCard& card, int dev, dim3 grid, cudaStream_t s, const uint8_t* W, size_t mat_bytes, size_t row_bytes, int n_out, int K,
                 const uint8_t* X, const float* XD, const float* XS, const int32_t* bounds, int ch, const int32_t* ids,
                 const int32_t* from, const long long* at, float* Y, long long ldy) {
-    constexpr size_t bytes = I8mSmem<T, NJ, WR, RAW>::bytes;
+    const size_t bytes = card.arch < 800 ? I8mSmem<T, NJ, WR, RAW, true>::bytes : I8mSmem<T, NJ, WR, RAW>::bytes;
     static bool attr[64];   // the attribute belongs to a card (see gemm_iq_f16_grouped)
     if (!attr[dev]) {
         (void) cudaFuncSetAttribute(i8m_kernel<T, NJ, WR, RAW>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes);
@@ -1431,9 +1436,10 @@ bool i8m_launch(int dev, dim3 grid, cudaStream_t s, const uint8_t* W, size_t mat
 #endif
 
 template <int T>
-size_t i8m_tile_bytes(int nj, int wr, bool raw) {
+size_t i8m_tile_bytes(const I8mCard& card, int nj, int wr, bool raw) {
 #define STRATA_I8M_SIZE(NJ_, WR_) \
-    if (nj == NJ_ && wr == WR_) return raw ? I8mSmem<T, NJ_, WR_, true>::bytes : I8mSmem<T, NJ_, WR_>::bytes;
+    if (nj == NJ_ && wr == WR_)           \
+        return raw ? I8mSmem<T, NJ_, WR_, true>::bytes : card.arch < 800 ? I8mSmem<T, NJ_, WR_, false, true>::bytes : I8mSmem<T, NJ_, WR_>::bytes;
     STRATA_I8M_TILES(STRATA_I8M_SIZE)
 #undef STRATA_I8M_SIZE
     return (size_t) -1;
@@ -1445,7 +1451,7 @@ bool i8m_launch_type(const I8mCard& card, int dev, cudaStream_t s, const uint8_t
                      const uint8_t* X, const float* XD, const float* XS, const int32_t* bounds, int n_mats, int max_rows,
                      const int32_t* ids, const int32_t* from, const long long* at, float* Y, long long ldy) {
     int nj = max_rows <= 16 ? 1 : max_rows <= 32 ? 2 : max_rows <= 64 ? 4 : 8;
-    const int wr = i8m_rows(T, nj) == 128 && n_out >= 128 && i8m_tile_bytes<T>(8, 128, false) <= card.shared ? 128 : 64;
+    const int wr = i8m_rows(T, nj) == 128 && n_out >= 128 && i8m_tile_bytes<T>(card, 8, 128, false) <= card.shared ? 128 : 64;
     // The raw stage: whole stages, no piece before the matrices' start, rows of whole pieces for a type read so; and as
     // many blocks a multiprocessor as without it (its shared memory took Qwen3.6's experts, 64 rows of activations, from
     // two blocks to one: 6% slower).  (The blocks a multiprocessor by shared memory, 1 KB of it the system's a block.)
@@ -1459,10 +1465,10 @@ bool i8m_launch_type(const I8mCard& card, int dev, cudaStream_t s, const uint8_t
 #endif
     const bool raw = kRaw && raw_on && card.arch >= 800 && i8m_raw_type(T) && K % 256 == 0 && (uintptr_t) W % 16 == 0 &&
                      (i8m_raw_bytes(T) % 16 != 0 || (row_bytes % 16 == 0 && mat_bytes % 16 == 0)) &&
-                     i8m_tile_bytes<T>(nj, wr, true) <= card.shared &&
-                     per_sm(i8m_tile_bytes<T>(nj, wr, true)) >= per_sm(i8m_tile_bytes<T>(nj, wr, false));
-    while (nj > 1 && i8m_tile_bytes<T>(nj, wr, raw) > card.shared) nj /= 2;
-    if (i8m_tile_bytes<T>(nj, wr, raw) > card.shared) return false;
+                     i8m_tile_bytes<T>(card, nj, wr, true) <= card.shared &&
+                     per_sm(i8m_tile_bytes<T>(card, nj, wr, true)) >= per_sm(i8m_tile_bytes<T>(card, nj, wr, false));
+    while (nj > 1 && i8m_tile_bytes<T>(card, nj, wr, raw) > card.shared) nj /= 2;
+    if (i8m_tile_bytes<T>(card, nj, wr, raw) > card.shared) return false;
     const long long ch = (max_rows + 16 * nj - 1) / (16 * nj), gy = (long long) n_mats * ch;
     // More blocks than the grid's y side holds (65,535): the matrices in runs of launches.  A row's product does not
     // depend on its launch, and the bounds are rows of the whole xq, so each run takes its matrices' bounds and places.
@@ -1477,9 +1483,9 @@ bool i8m_launch_type(const I8mCard& card, int dev, cudaStream_t s, const uint8_t
     const dim3 grid((unsigned) ((n_out + wr - 1) / wr), (unsigned) gy);
 #define STRATA_I8M_GO(NJ_, WR_) \
     if (nj == NJ_ && wr == WR_) \
-        return raw ? i8m_launch<T, NJ_, WR_, kRaw>(dev, grid, s, W, mat_bytes, row_bytes, n_out, K, X, XD, XS, \
+        return raw ? i8m_launch<T, NJ_, WR_, kRaw>(card, dev, grid, s, W, mat_bytes, row_bytes, n_out, K, X, XD, XS, \
                                                                      bounds, (int) ch, ids, from, at, Y, ldy) \
-                   : i8m_launch<T, NJ_, WR_, false>(dev, grid, s, W, mat_bytes, row_bytes, n_out, K, X, XD, XS, bounds, (int) ch, \
+                   : i8m_launch<T, NJ_, WR_, false>(card, dev, grid, s, W, mat_bytes, row_bytes, n_out, K, X, XD, XS, bounds, (int) ch, \
                                                     ids, from, at, Y, ldy);
     STRATA_I8M_TILES(STRATA_I8M_GO)
 #undef STRATA_I8M_GO
