@@ -34,7 +34,7 @@ NAMES = ("Dockerfile",)
 CATALOGS = "terminal/serve/web/locales/"                # the web page's text in each language (.json)
 KEEP = "|".join((
     r"\[Strata\]\(https://github\.com/Niko1221/Strata", # a Markdown link to it
-    r"Niko1221/Strata\">Strata",                        # an HTML link to it
+    r"Niko1221/Strata\"[^>]*>Strata",                   # an HTML link to it
     r"(?:Niko1221|eddoursul)/Strata",                   # their repositories, in an address or by name
     r"[Tt]he\s+Strata project|Strata 项目|Strata maintainers",
     r"(?:Projekts|proyecto|projet|projeto)\s+Strata|Strata\s*プロジェクト|Strata\s+projesi|Strata\s+projekt(?:é)?",   # "the Strata project", translated
