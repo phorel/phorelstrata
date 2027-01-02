@@ -59,7 +59,7 @@ Look in PolyStrata's repository for its supported models, its own benchmarks, an
 
 You need Linux, an NVIDIA RTX 20 card or newer, and a model as a GGUF file, preferably on an SSD. Setup downloads the engine ready-made (beta, built for RTX 20 to 50 cards, but so far only tested on an RTX 2060 SUPER).
 
-**AMD (experimental):** the engine compiles again for AMD cards since 0.3.0, but we haven't run it on one. Use the same commands: setup compiles it for your Radeon card, which takes 10-20 minutes the first time and may download about 10 GB of AMD's tools. Please [tell us how it goes](https://github.com/phorel/phorelstrata/issues). PolyStrata's [AMD page](docs/AMD_HIP.md) lists the supported cards.
+**AMD (experimental):** use the same commands. For the RX 9070 series, setup downloads a ready-made engine since 0.3.0 (1.2 GB, needs Ubuntu 24.04, Fedora 40, Debian 13 or newer). For other Radeon cards it compiles the engine, which takes 10-20 minutes the first time and may download about 10 GB of AMD's tools. We haven't run either on an AMD card yet, so please [tell us how it goes](https://github.com/phorel/phorelstrata/issues). PolyStrata's [AMD page](docs/AMD_HIP.md) lists the supported cards.
 
 **1. Install**
 
