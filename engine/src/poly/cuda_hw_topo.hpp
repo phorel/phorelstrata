@@ -46,6 +46,16 @@ inline bool is_cuda_multi_gpu(bool split, int expert_gpu) noexcept {
 
 // ---- Strict verified hardware-tier whitelist predicates (zero extrapolation to unmeasured tiers) ----
 
+/// RTX 20 cards on Linux whose experts do not all fit (sm_75, 7..12 GiB VRAM, >= 28 GiB host RAM).
+/// Measured on an RTX 2060 SUPER.
+inline bool is_cuda_sm75_linux_partial_tier(const CudaHwTopo& t, const CudaTierContext& ctx) noexcept {
+    return !t.is_windows && !t.is_wddm && !ctx.all_cached && !ctx.split &&
+           t.sm_major == 7 && t.sm_minor == 5 &&
+           t.total_vram_bytes >= (uint64_t(7) << 30) &&
+           t.total_vram_bytes <= (uint64_t(12) << 30) &&
+           t.host_ram_bytes >= (uint64_t(28) << 30);
+}
+
 /// Verified Windows 11 8 GiB WDDM Blackwell tier (sm_120, 7..10 GiB VRAM, >= 28 GiB host RAM, partial cache).
 inline bool is_cuda_sm120_8g_wddm_tier(const CudaHwTopo& t, const CudaTierContext& ctx) noexcept {
     return t.is_windows && t.is_wddm && !ctx.all_cached && !ctx.split &&
@@ -328,6 +338,18 @@ inline CudaTierDefaults cuda_tier_defaults(const CudaHwTopo& topo, const CudaTie
         return d;
     }
 
+    if (is_cuda_sm75_linux_partial_tier(topo, ctx)) {
+        // a prompt's rows of several calls go through an expert together (an RTX 2060 SUPER, Qwen4 UD-Q4_K_XL, prompts of 5,000 tokens: 1008 -> 1444 tokens/s)
+        d.cuda_moe_agg = true;
+        d.cuda_agg_ring_stage = 3;
+        d.cuda_agg_ring_stage_cap_mib = 192;
+        d.cuda_agg_win_outer = 17408;
+        d.cuda_agg_embed_bcast = true;
+        // (not cuda_agg_async_return: with a batch of 4096 the first prompt took 10 s in place of 5, and answers were 6% slower)
+        d.cuda_agg_defer_save = true;
+        return d;
+    }
+
     return d;
 }
 
@@ -406,7 +428,7 @@ inline CudaTierDefaults cuda_tier_defaults_early(const CudaHwTopo& topo, bool sp
 }
 
 /// Human-readable tier profile label: "off", "sm120-8g-wddm-32g", "sm120-96g-linux",
-/// "sm89-24g-linux-resident", "sm89-24g-linux-partial", or "baseline".
+/// "sm89-24g-linux-resident", "sm89-24g-linux-partial", "sm75-linux-partial", or "baseline".
 inline const char* cuda_tier_profile_name(const CudaHwTopo& topo, const CudaTierContext& ctx,
                                           bool autotune) noexcept {
     if (!autotune) return "off";
@@ -414,6 +436,7 @@ inline const char* cuda_tier_profile_name(const CudaHwTopo& topo, const CudaTier
     if (is_cuda_sm120_96g_linux_tier(topo, ctx)) return "sm120-96g-linux";
     if (is_cuda_sm89_24g_linux_resident_tier(topo, ctx)) return "sm89-24g-linux-resident";
     if (is_cuda_sm89_24g_linux_partial_tier(topo, ctx)) return "sm89-24g-linux-partial";
+    if (is_cuda_sm75_linux_partial_tier(topo, ctx)) return "sm75-linux-partial";
     return "baseline";
 }
 

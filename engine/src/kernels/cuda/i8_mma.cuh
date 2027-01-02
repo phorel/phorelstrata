@@ -96,11 +96,18 @@ struct I8mSmem {
     // and for a type with a minimum {scale * sum of both}, so that a thread reads the two rows of its products at once.
     // Q2_K: by 16 values, {scale * sum of the 16 codes} of the pair (S16 floats a group of 16).
     static constexpr int XQ = MN ? 4 : 2;
-    static constexpr int XSTR = MT / 2 * XQ + 4;                                 // floats a block: +4 spreads the blocks over the banks
+#if defined(__HIPCC__)
+    static constexpr bool TIGHT = false;
+#else
+    // Q4_K's and Q5_K's widest tile was 640 bytes more than the 64 KiB Turing gives a block: the rows of Y go into the
+    // spare words of the activation rows, and the scales' blocks lie without a gap.
+    static constexpr bool TIGHT = PK && NJ == 8 && !RAW;
+#endif
+    static constexpr int XSTR = MT / 2 * XQ + (TIGHT ? 0 : 4);                   // floats a block: +4 spreads the blocks over the banks
     static constexpr int S16 = MT + 4;
     static constexpr int o_sg = GW, o_w = o_sg + SG, o_x = o_w + WR * I8M_LD, o_ws = o_x + MT * I8M_LD, o_wm = o_ws + WR * LDS,
                          o_xq = (o_wm + (MN && !PK) * WR * LDB + M16 * WR * LDM + 3) / 4 * 4, o_x16 = o_xq + 8 * XSTR,
-                         o_id = o_x16 + M16 * 16 * S16, o_raw = (o_id + MT + 3) / 4 * 4,
+                         o_id = o_x16 + M16 * 16 * S16, o_raw = (o_id + (TIGHT ? 0 : MT) + 3) / 4 * 4,
                          RW = !RAW ? 0 : i8m_raw_bytes(T) % 16 == 0 ? i8m_raw_bytes(T) / 4 : ((i8m_raw_bytes(T) + 15) / 16 + 1) * 4,
                          total = o_raw + WR * RW;
     static constexpr size_t bytes = (size_t) total * 4;
@@ -563,7 +570,8 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
     float* const s_xq = (float*) (smem + SM::o_xq);          // [8][XSTR]: the activation rows' scales (I8mSmem)
     float* const s_m16 = s_wm + SM::MN * WR * LDB;           // Q2_K: [WR][LDM]: minimum of (weight row, 16 values)
     float* const s_x16 = (float*) (smem + SM::o_x16);        // Q2_K: [16][S16]: scale * sum of 16 codes, by activation row
-    int* const s_id = (int*) (smem + SM::o_id);              // [MT]: the row of Y, -1 past the last
+    constexpr int IDS = SM::TIGHT ? I8M_LD : 1;
+    int* const s_id = (int*) (smem + (SM::TIGHT ? SM::o_x + 64 : SM::o_id));   // [MT], IDS apart: the row of Y, -1 past the last
     uint32_t* const s_raw = smem + SM::o_raw;                // RAW: [WR][RW]: a stage of the weight rows as stored
 
     const int e = blockIdx.y / ch_per_e, ch = blockIdx.y % ch_per_e;
@@ -601,7 +609,7 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
     } else if constexpr (T == 39 || T == 40) {   // MXFP4 (kvalues_mxfp4) and NVFP4 (kvalues_fp4): 0 1 2 3 4 6 8 12, then 0 -1 -2 -3 -4 -6 -8 -12
         kv[0] = 0x03020100u; kv[1] = 0x0C080604u; kv[2] = 0xFDFEFF00u; kv[3] = 0xF4F8FAFCu;
     }
-    if (tid < MT) s_id[tid] = tid < ntok ? (ids ? ids[c0 + tid] : c0 + tid) : -1;
+    if (tid < MT) s_id[tid * IDS] = tid < ntok ? (ids ? ids[c0 + tid] : c0 + tid) : -1;
 
     // this thread's weight sub-blocks: row wr of the tile, its sub-blocks r0, r0 + RT, ... of a stage's 8
     const int wr = tid / RT, r0 = tid % RT;
@@ -1299,7 +1307,7 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
         if (j0 >= ntok) break;
 #pragma unroll
         for (int l = 0; l < 2; ++l) {
-            const int id = s_id[j0 + 2 * tg + l];
+            const int id = s_id[(j0 + 2 * tg + l) * IDS];
             if (id < 0) continue;
             float* out = Y + (size_t) id * (size_t) ldy;
 #pragma unroll

@@ -1164,7 +1164,7 @@ __device__ __forceinline__ void tc_decode_v_pair(uint32_t codes, __half2 scales,
     odd = *reinterpret_cast<const uint32_t*>(&vo);
 }
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 __device__ __forceinline__ int tc_swz16(int row, int row_bytes, int chunk) {
     return row * row_bytes + ((chunk ^ (row & 7)) << 4);
 }
@@ -1172,10 +1172,18 @@ __device__ __forceinline__ unsigned tc_smem_addr(const void* p) {
     return (unsigned) __cvta_generic_to_shared(p);
 }
 __device__ __forceinline__ void tc_mma16816(float* c, const uint32_t* a, const uint32_t* b) {
+#if __CUDA_ARCH__ >= 800
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
                  "{%0,%1,%2,%3};\n"
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+#else   // Turing's product has 8 values a step
+#pragma unroll
+    for (int k = 0; k < 2; ++k)
+        asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
+                     : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+                     : "r"(a[2 * k]), "r"(a[2 * k + 1]), "r"(b[k]));
+#endif
 }
 __device__ __forceinline__ void tc_ldsm_x4(uint32_t* r, unsigned a) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
@@ -1191,13 +1199,25 @@ __device__ __forceinline__ void tc_ldsm_x4_t(uint32_t* r, unsigned a) {
                  : "r"(a));
 }
 __device__ __forceinline__ void tc_cp_async16_zfill(void* smem, const void* gmem, bool valid) {
+#if __CUDA_ARCH__ >= 800
     const unsigned sa = tc_smem_addr(smem);
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(sa), "l"(gmem), "r"(valid ? 16 : 0));
+#else
+    uint4 x = make_uint4(0, 0, 0, 0);
+    if (valid) x = *reinterpret_cast<const uint4*>(gmem);
+    *reinterpret_cast<uint4*>(smem) = x;
+#endif
 }
-__device__ __forceinline__ void tc_cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::); }
+__device__ __forceinline__ void tc_cp_async_commit() {
+#if __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.commit_group;\n" ::);
+#endif
+}
 template <int N>
 __device__ __forceinline__ void tc_cp_async_wait() {
+#if __CUDA_ARCH__ >= 800
     asm volatile("cp.async.wait_group %0;\n" ::"n"(N));
+#endif
 }
 #endif
 
@@ -1222,7 +1242,7 @@ attend_tc_sm80_kernel(const float* __restrict__ q_all, const uint16_t* __restric
                       const uint16_t* __restrict__ k_sc, const int8_t* __restrict__ v_q8,
                       const uint16_t* __restrict__ v_sc, const int32_t* __restrict__ sel, int sel_stride, int top_k,
                       long long pos0, float scale_log2, float* __restrict__ out_all) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     extern __shared__ __align__(16) unsigned char smem_raw[];
     TcAttnSmem<KIND>& S = *reinterpret_cast<TcAttnSmem<KIND>*>(smem_raw);
     const int qi = (int) blockIdx.x;
@@ -1590,6 +1610,16 @@ attend_tc_sm80_kernel(const float* __restrict__ q_all, const uint16_t* __restric
 #endif
 }
 
+// 10 * major + minor: the tensor cores came with 75
+bool nemo_cuda_capability(int dev, int& cap) {
+    int major = 0, minor = 0;
+    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess ||
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess)
+        return false;
+    cap = 10 * major + minor;
+    return true;
+}
+
 bool nemo_tc_attn_ready(bool q8) {
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
@@ -1599,10 +1629,10 @@ bool nemo_tc_attn_ready(bool q8) {
     static std::atomic<int> state[64] = {};   // 0=uninit, 1=none, 2=q8 only, 3=fp16+q8
     int st = state[dev].load(std::memory_order_acquire);
     if (st == 0) {
-        int major = 0, max_smem = 0;
-        const bool ok_attr = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+        int cap = 0, max_smem = 0;
+        const bool ok_attr = nemo_cuda_capability(dev, cap) &&
                              cudaDeviceGetAttribute(&max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) == cudaSuccess;
-        if (!ok_attr || major < 8) {
+        if (!ok_attr || cap < 75) {
             (void) cudaGetLastError();
             st = 1;
         } else {
@@ -1912,6 +1942,11 @@ __device__ __forceinline__ void idx_mma16816_f32(float (&d)[4], uint32_t a0, uin
         "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
         : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
         : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};\n"
+                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]) : "r"(a0), "r"(a1), "r"(b0));
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};\n"
+                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]) : "r"(a2), "r"(a3), "r"(b1));
 #else
     (void) d; (void) a0; (void) a1; (void) a2; (void) a3; (void) b0; (void) b1;
 #endif
@@ -1920,7 +1955,7 @@ __device__ __forceinline__ void idx_mma16816_f32(float (&d)[4], uint32_t a0, uin
 __global__ void __launch_bounds__(128) idx_score4_cuda_tc_kernel(
     const float* __restrict__ q, const float* __restrict__ w, const uint16_t* __restrict__ keys,
     float* __restrict__ score, int score_stride, int rows, long long pos, float wscale) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     const int t = (int) threadIdx.x;
     const int lane = t & 31, warp = t >> 5;
     const int gid = lane >> 2, tid4 = lane & 3;
@@ -2038,7 +2073,7 @@ __global__ void __launch_bounds__(128) idx_score4_cuda_tc_kernel(
 #endif
 }
 
-bool nemo_cuda_sm80_card() {
+bool nemo_cuda_tc_card() {
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) {
         (void) cudaGetLastError();
@@ -2046,9 +2081,8 @@ bool nemo_cuda_sm80_card() {
     }
     static int cached[16] = {};
     if (dev >= 0 && dev < 16 && cached[dev] != 0) return cached[dev] > 0;
-    int major = 0;
-    const bool ok =
-        (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess) && (major >= 8);
+    int cap = 0;
+    const bool ok = nemo_cuda_capability(dev, cap) && cap >= 75;
     if (dev >= 0 && dev < 16) cached[dev] = ok ? 1 : -1;
     return ok;
 }
@@ -2881,7 +2915,7 @@ void idx_score4(const float* q, const float* w, const uint16_t* keys, float* sco
         const char* v = std::getenv("STRATA_NEMO_IDX_TC");
         return !(v && v[0] == '0');
     }();
-    if (idx_tc && rows >= 8 && n_pool >= 128 && nemo_cuda_sm80_card()) {
+    if (idx_tc && rows >= 8 && n_pool >= 128 && nemo_cuda_tc_card()) {
         const dim3 grid((unsigned) ((n_pool + kIdxTcIter * 64 - 1) / (kIdxTcIter * 64)),
                         (unsigned) ((rows + 7) / 8));
         idx_score4_cuda_tc_kernel<<<grid, 128, 0, s>>>(q, w, keys, score, score_stride, rows, (long long) pos,

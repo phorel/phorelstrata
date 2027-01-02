@@ -4048,6 +4048,157 @@ attn_flash256_kernel(const float* __restrict__ q, const half* __restrict__ kcach
 #endif
 }
 
+// attn_flash256_kernel's attention on Turing, which has no cp.async: there that kernel is no faster than the cuBLAS
+// products.  A block is 8 warps, one on an SM, so that twice the rows read each tile of keys and values, and a tile is
+// loaded into registers while the one before it is multiplied (a load waits where its value is used, in put()).  The
+// steps of a product go over the tile's columns before they go on to the next 16 values, so none waits for the last.
+// With `all` every token attends up to the call's last row, as attend()'s whole; ml_out as attend_batch()'s.
+constexpr int FLASH75_WARPS = 8;
+template <int G> constexpr int kFlash75Tokens = G == 8 ? 2 * FLASH75_WARPS : FLASH75_WARPS;
+
+template <int G>
+__global__ void __launch_bounds__(FLASH75_WARPS * WARP, 1)
+attn_flash75_kernel(const float* __restrict__ q, const half* __restrict__ kcache, const half* __restrict__ vcache,
+                    float* __restrict__ out, int rows, int n_head, int kv_heads, long long pos, float scale_log2, bool all,
+                    float* __restrict__ ml_out) {
+#if STRATA_POLY_MMA
+    constexpr int DIM = 256, KEYS = 32, ROW = 256 + 8, TOKENS = kFlash75Tokens<G>;
+    constexpr int THREADS = FLASH75_WARPS * WARP, PER = KEYS * DIM / 8 / THREADS;
+    __shared__ __align__(16) half ks[KEYS][ROW], vs[KEYS][ROW];
+    const int g = blockIdx.y, t0 = (gridDim.x - 1 - blockIdx.x) * TOKENS;
+    const int lane = threadIdx.x % WARP, w = threadIdx.x / WARP;
+    const int gid = lane / 4, tig = lane % 4;
+    const int tok[2] = {G == 8 ? t0 + 2 * w : t0 + w, G == 8 ? t0 + 2 * w + 1 : t0 + w};
+    const int head[2] = {g * G + gid, G == 8 ? g * G + gid : g * G + gid + 8};
+    uint32_t qa[DIM / 16][4];   // a block of 16 values a step, in log2 units
+#pragma unroll
+    for (int k = 0; k < DIM / 16; ++k)
+#pragma unroll
+        for (int i = 0; i < 2; ++i)
+#pragma unroll
+            for (int hi = 0; hi < 2; ++hi) {
+                float2 x = make_float2(0.0f, 0.0f);
+                if (tok[i] < rows)
+                    x = *reinterpret_cast<const float2*>(q + (size_t(tok[i]) * n_head + head[i]) * DIM + 16 * k +
+                                                         8 * hi + 2 * tig);
+                qa[k][i + 2 * hi] = half2_bits(x.x * scale_log2, x.y * scale_log2);
+            }
+    float o[DIM / 8][4], m[2] = {-INFINITY, -INFINITY}, l[2] = {0.0f, 0.0f};
+#pragma unroll
+    for (int n = 0; n < DIM / 8; ++n) o[n][0] = o[n][1] = o[n][2] = o[n][3] = 0.0f;
+    const long long last = pos + rows - 1, hi = all ? last + 1 : pos + min(t0 + TOKENS, rows);
+    uint4 nk[PER], nv[PER];
+    // the loads go out here and are waited for where put() stores them
+    const auto get = [&](uint4* x, const half* src, int k0) {
+#pragma unroll
+        for (int j = 0; j < PER; ++j) {
+            const int i = threadIdx.x + j * THREADS, r = i / (DIM / 8), c = 8 * (i % (DIM / 8));
+            const long long key = k0 + r;
+            x[j] = make_uint4(0, 0, 0, 0);
+            if (key < hi) x[j] = *reinterpret_cast<const uint4*>(src + (size_t(key) * kv_heads + g) * DIM + c);
+        }
+    };
+    const auto put = [&](half(*dst)[ROW], const uint4* x) {
+#pragma unroll
+        for (int j = 0; j < PER; ++j) {
+            const int i = threadIdx.x + j * THREADS;
+            *reinterpret_cast<uint4*>(&dst[i / (DIM / 8)][8 * (i % (DIM / 8))]) = x[j];
+        }
+    };
+    get(nk, kcache, 0);
+    const int top = (int) hi;
+    for (int k0 = 0; k0 < top; k0 += KEYS) {
+        put(ks, nk);
+        get(nv, vcache, k0);
+        __syncthreads();
+        float s[KEYS / 8][4];
+#pragma unroll
+        for (int n = 0; n < KEYS / 8; ++n) s[n][0] = s[n][1] = s[n][2] = s[n][3] = 0.0f;
+#pragma unroll
+        for (int k = 0; k < DIM / 16; k += 2)
+#pragma unroll
+            for (int n = 0; n < KEYS / 8; ++n) {
+                uint32_t b[4];
+                ldmatrix_x4(b, &ks[8 * n + lane % 8][16 * k + 8 * (lane / 8)], false);
+                mma16816(s[n], qa[k], b);
+                mma16816(s[n], qa[k + 1], b + 2);
+            }
+        put(vs, nv);   // no warp reads vs here
+        if (k0 + KEYS < top) get(nk, kcache, k0 + KEYS);
+        const bool edge = k0 + KEYS > (all ? hi : pos + t0);   // some score of the tile is not the row's to see
+        float f[2];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const long long own = all ? last : pos + tok[i];   // the last position the row's token attends
+            float mx = -INFINITY;
+#pragma unroll
+            for (int n = 0; n < KEYS / 8; ++n)
+#pragma unroll
+                for (int j = 2 * i; j < 2 * i + 2; ++j) {
+                    if (edge && k0 + 8 * n + 2 * tig + j % 2 > own) s[n][j] = -INFINITY;
+                    mx = fmaxf(mx, s[n][j]);
+                }
+            mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 1));
+            mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 2));
+            const float now = fmaxf(m[i], mx), base = now == -INFINITY ? 0.0f : now;
+            f[i] = fast_exp2(m[i] - base);
+            m[i] = now;
+            l[i] *= f[i];
+#pragma unroll
+            for (int n = 0; n < KEYS / 8; ++n)
+#pragma unroll
+                for (int j = 2 * i; j < 2 * i + 2; ++j) {
+                    s[n][j] = fast_exp2(s[n][j] - base);
+                    l[i] += s[n][j];
+                }
+        }
+        // the sums go down only where a row's largest score went up: after the first keys, seldom
+        if (!__all_sync(0xffffffffu, f[0] == 1.0f && f[1] == 1.0f))
+#pragma unroll
+            for (int n = 0; n < DIM / 8; ++n) {
+                o[n][0] *= f[0];
+                o[n][1] *= f[0];
+                o[n][2] *= f[1];
+                o[n][3] *= f[1];
+            }
+        uint32_t pa[KEYS / 16][4];   // the weights as A fragments
+#pragma unroll
+        for (int k = 0; k < KEYS / 16; ++k) {
+            pa[k][0] = half2_bits(s[2 * k][0], s[2 * k][1]);
+            pa[k][1] = half2_bits(s[2 * k][2], s[2 * k][3]);
+            pa[k][2] = half2_bits(s[2 * k + 1][0], s[2 * k + 1][1]);
+            pa[k][3] = half2_bits(s[2 * k + 1][2], s[2 * k + 1][3]);
+        }
+        __syncthreads();   // the values are in, and every warp has read the keys
+#pragma unroll
+        for (int k = 0; k < KEYS / 16; ++k)
+#pragma unroll
+            for (int n = 0; n < DIM / 8; n += 2) {
+                uint32_t b[4];
+                ldmatrix_x4(b, &vs[16 * k + lane % 8 + 8 * (lane / 8 % 2)][8 * n + 8 * (lane / 16)], true);
+                mma16816(o[n], pa[k], b);
+                mma16816(o[n + 1], pa[k], b + 2);
+            }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        l[i] += __shfl_xor_sync(0xffffffffu, l[i], 1);
+        l[i] += __shfl_xor_sync(0xffffffffu, l[i], 2);
+        if (tok[i] >= rows) continue;
+        const size_t at = size_t(tok[i]) * n_head + head[i];
+        float* y = out + at * DIM + 2 * tig;
+#pragma unroll
+        for (int n = 0; n < DIM / 8; ++n)
+            *reinterpret_cast<float2*>(y + 8 * n) = make_float2(o[n][2 * i] / l[i], o[n][2 * i + 1] / l[i]);
+        if (ml_out && tig == 0) ml_out[2 * at] = m[i] * 0.693147181f, ml_out[2 * at + 1] = l[i];
+    }
+#else
+    (void) q, (void) kcache, (void) vcache, (void) out, (void) rows, (void) n_head, (void) kv_heads, (void) pos,
+        (void) scale_log2, (void) all, (void) ml_out;   // never launched without the tensor cores
+#endif
+}
+
 __global__ void softcap_kernel(float* x, size_t n, float cap) {
     const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < n) x[i] = tanhf(x[i] * (1.0f / cap)) * cap;
@@ -4668,6 +4819,119 @@ gdn_state_reg_kernel(const float* __restrict__ qkv, const float* __restrict__ de
                      void* __restrict__ snap, size_t stride, unsigned snaps, int snap_fmt, uint32_t* snap_ovf) {
     gdn_state_reg_body<PER, MAP, STATE_BF16>(qkv, decay, share, s, out, dim, n_head, k_heads, rows, snap, stride,
                                              snaps, snap_fmt, snap_ovf);
+}
+
+// gdn_state_kernel for heads of 128 values, GDN_CHUNK tokens at a time: a token's sums are the chunk's first state's,
+// decayed, and what the tokens before it in the chunk add to them, which is a product of their keys with its key or
+// query.  So the chunk's sums over the state are one pass over it and its updates another, where the walk over the
+// tokens waits for two sums over a warp a token: 1.7 ms for 1,024 tokens of 32 heads on an RTX 2060 SUPER, from 4.2.
+// A thread has a column in registers, a block a head.  In floats throughout, and as far from a walk in doubles as the
+// token by token one (4e-7 at values of 0.16).
+constexpr int GDN_CHUNK = 16;
+
+template <GdnHeadMap MAP>
+__global__ void __launch_bounds__(128)
+gdn_state_chunk_kernel(const float* __restrict__ qkv, const float* __restrict__ decay, const float* __restrict__ share,
+                       float* __restrict__ s, float* __restrict__ out, int n_head, int k_heads, int rows) {
+    constexpr int DIM = 128, C = GDN_CHUNK;
+    __shared__ __align__(16) float ks[DIM][C], qs[DIM][C];   // the chunk's keys and queries by value
+    __shared__ __align__(16) float kk[C][C], qk[C][C];       // what token u's update adds to token t's sums, a value of d
+    __shared__ float pre[C], suf[C], sh[C], dc[C];
+    const int h = blockIdx.x, hk = gdn_key_head(h, n_head, k_heads, MAP), j = threadIdx.x;
+    const size_t keys = size_t(DIM) * k_heads, d_inner = size_t(DIM) * n_head, row_n = 2 * keys + d_inner;
+    float4* col = reinterpret_cast<float4*>(s + (size_t(h) * DIM + j) * DIM);
+    float c[DIM];
+#pragma unroll
+    for (int i = 0; i < DIM / 4; ++i) {
+        const float4 x = col[i];
+        c[4 * i] = x.x, c[4 * i + 1] = x.y, c[4 * i + 2] = x.z, c[4 * i + 3] = x.w;
+    }
+    for (int r0 = 0; r0 < rows; r0 += C) {
+        float v[C];
+#pragma unroll
+        for (int t = 0; t < C; ++t) {
+            const bool in = r0 + t < rows;   // a row past the last one leaves the state as it is
+            const float* x = qkv + size_t(in ? r0 + t : 0) * row_n;
+            const float q = x[size_t(hk) * DIM + j], k = x[keys + size_t(hk) * DIM + j];
+            v[t] = in ? x[2 * keys + size_t(h) * DIM + j] : 0.0f;
+            qs[j][t] = in ? q : 0.0f;
+            ks[j][t] = in ? k : 0.0f;
+        }
+        if (j < C) {
+            const bool in = r0 + j < rows;
+            dc[j] = in ? decay[size_t(r0 + j) * n_head + h] : 1.0f;
+            sh[j] = in ? share[size_t(r0 + j) * n_head + h] : 0.0f;
+        }
+        __syncthreads();
+        {   // the products of the chunk's keys and queries with its keys, below the diagonal, and the decays between
+            const int t = j / 8, u0 = 2 * (j % 8);
+            float a0 = 0.0f, a1 = 0.0f, b0 = 0.0f, b1 = 0.0f;
+            if (u0 <= t)
+                for (int i = 0; i < DIM; ++i) {
+                    const float2 k = *reinterpret_cast<const float2*>(&ks[i][u0]);
+                    const float kt = ks[i][t], qt = qs[i][t];
+                    a0 += kt * k.x, a1 += kt * k.y, b0 += qt * k.x, b1 += qt * k.y;
+                }
+            float p0 = 1.0f, p1 = 1.0f;   // dc[u + 1] .. dc[t]
+            for (int e = t; e > u0; --e) {
+                if (e > u0 + 1) p1 *= dc[e];
+                p0 *= dc[e];
+            }
+            kk[t][u0] = u0 < t ? p0 * a0 : 0.0f;
+            kk[t][u0 + 1] = u0 + 1 < t ? p1 * a1 : 0.0f;
+            qk[t][u0] = u0 <= t ? p0 * b0 : 0.0f;
+            qk[t][u0 + 1] = u0 + 1 <= t ? p1 * b1 : 0.0f;
+            if (j < C) {
+                float p = 1.0f, q = 1.0f;
+                for (int e = 0; e <= j; ++e) p *= dc[e];
+                for (int e = j + 1; e < C; ++e) q *= dc[e];
+                pre[j] = p, suf[j] = q;
+            }
+        }
+        float a[C], b[C];
+#pragma unroll
+        for (int t = 0; t < C; ++t) a[t] = b[t] = 0.0f;
+#pragma unroll
+        for (int i = 0; i < DIM; ++i)
+#pragma unroll
+            for (int t = 0; t < C; t += 4) {
+                const float4 k = *reinterpret_cast<const float4*>(&ks[i][t]);
+                const float4 q = *reinterpret_cast<const float4*>(&qs[i][t]);
+                a[t] = fmaf(k.x, c[i], a[t]), a[t + 1] = fmaf(k.y, c[i], a[t + 1]);
+                a[t + 2] = fmaf(k.z, c[i], a[t + 2]), a[t + 3] = fmaf(k.w, c[i], a[t + 3]);
+                b[t] = fmaf(q.x, c[i], b[t]), b[t + 1] = fmaf(q.y, c[i], b[t + 1]);
+                b[t + 2] = fmaf(q.z, c[i], b[t + 2]), b[t + 3] = fmaf(q.w, c[i], b[t + 3]);
+            }
+        __syncthreads();   // kk, qk and the decays are written
+        float d[C];
+#pragma unroll
+        for (int t = 0; t < C; ++t) {
+            const float p = pre[t];
+            float sk = p * a[t], o = p * b[t];
+#pragma unroll
+            for (int u = 0; u < t; ++u) sk = fmaf(kk[t][u], d[u], sk);
+            d[t] = (v[t] - sk) * sh[t];
+#pragma unroll
+            for (int u = 0; u <= t; ++u) o = fmaf(qk[t][u], d[u], o);
+            if (r0 + t < rows) out[size_t(r0 + t) * d_inner + size_t(h) * DIM + j] = o;
+        }
+        const float p = pre[C - 1];
+#pragma unroll
+        for (int t = 0; t < C; ++t) d[t] *= suf[t];
+#pragma unroll
+        for (int i = 0; i < DIM; ++i) {
+            float x = p * c[i];
+#pragma unroll
+            for (int t = 0; t < C; t += 4) {
+                const float4 k = *reinterpret_cast<const float4*>(&ks[i][t]);
+                x = fmaf(k.w, d[t + 3], fmaf(k.z, d[t + 2], fmaf(k.y, d[t + 1], fmaf(k.x, d[t], x))));
+            }
+            c[i] = x;
+        }
+        __syncthreads();   // every thread has read the chunk
+    }
+#pragma unroll
+    for (int i = 0; i < DIM / 4; ++i) col[i] = make_float4(c[4 * i], c[4 * i + 1], c[4 * i + 2], c[4 * i + 3]);
 }
 
 // gdn_state_reg_body with NC columns a warp (j .. j + NC - 1 of the same head): their walks are independent and
@@ -7056,6 +7320,17 @@ void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint
             scale * 1.44269504f);
         return;
     }
+    // a few tokens over many keys are too few blocks for the card's SMs: the products below are faster there
+    if (dim == 256 && (per == 8 || per == 16) && window == 0 && ring == 0 && !sinks && kq8.codes == nullptr &&
+        vq8.codes == nullptr && !bias && (rows >= 128 || pos <= 3 * (int64_t) rows) && tensor_cores() &&
+        kernels_ptx() < 80) {
+        const auto k = per == 8 ? attn_flash75_kernel<8> : attn_flash75_kernel<16>;
+        const int tokens = per == 8 ? kFlash75Tokens<8> : kFlash75Tokens<16>;
+        k<<<dim3(grid(rows, tokens), kv_heads), FLASH75_WARPS * WARP, 0, cs(stream)>>>(
+            q, (const half*) kcache, (const half*) vcache, out, rows, n_head, kv_heads, (long long) pos,
+            scale * 1.44269504f, whole, ml_out);
+        return;
+    }
     const cublasHandle_t h = (cublasHandle_t) blas;
     const float one = 1.0f, zero = 0.0f;
     const long long last = whole ? pos + rows - 1 : -1;
@@ -7343,6 +7618,12 @@ static void gdn_step_impl(float* qkv, float* alpha, float* beta, const float* dt
     case 2: gdn_state_reg_kernel<2, MAP, STATE_BF16><<<blocks, threads, 0, cs(stream)>>>(qkv, alpha, beta, s, out, dim, n_head, k_heads,
                                                                           rows, snap, stride, sn, snap_fmt, snap_ovf); break;
     case 4:
+#if !defined(__HIPCC__)
+        if (!STATE_BF16 && !sn && rows >= GDN_CHUNK && ((uintptr_t) s & 15) == 0 && kernels_ptx() < 80) {   // the newer cards: gdn_mma_step()
+            gdn_state_chunk_kernel<MAP><<<n_head, dim, 0, cs(stream)>>>(qkv, alpha, beta, s, out, n_head, k_heads, rows);
+            break;
+        }
+#endif
         if (!STATE_BF16 && pairs && dim % 16 == 0 && (snap_fmt == 0 || !snap || !sn)) {
             gdn_state_multi_kernel<4, 2, MAP><<<n_head * (dim / 16), 8 * WARP, 0, cs(stream)>>>(qkv, alpha, beta, s, out, dim, n_head,
                                                                                           k_heads, rows, static_cast<float*>(snap), stride, sn);

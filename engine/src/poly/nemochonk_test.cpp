@@ -883,9 +883,10 @@ void test_tc_prompt_attention() {
     // Verify SM80+ Tensor Core prompt attention (G=16, HD=256) against scalar path for:
     //   - FP16 KV (mixed dense + sparse with -1 and out-of-range future keys)
     //   - Q8_0 KV (mixed dense + sparse with -1 and out-of-range future keys)
-    int major = 0;
-    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0) != cudaSuccess || major < 8) {
-        std::printf("PASS: SM80+ TC prompt attention (skipped on pre-SM80)\n");
+    int major = 0, minor = 0;
+    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0) != cudaSuccess ||
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, 0) != cudaSuccess || 10 * major + minor < 75) {
+        std::printf("PASS: TC prompt attention (skipped without tensor cores)\n");
         return;
     }
     cudaStream_t st = nullptr;
